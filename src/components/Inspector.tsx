@@ -614,6 +614,23 @@ export function Inspector({
                 onChange={event => onUpdateLayer({ ...selectedLayer, backdrop: event.target.checked })} />
             </label>
 
+            {selectedLayer.backdrop && (
+              <>
+                <label className="field">
+                  {t("Цвет подложки")}
+                  <input type="color" className="color-picker-native"
+                    value={selectedLayer.backdrop_color ?? '#0D0F14'}
+                    onChange={event => onUpdateLayer({ ...selectedLayer, backdrop_color: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>{t("Прозрачность подложки")} · {100 - (selectedLayer.backdrop_opacity ?? 65)}%</span>
+                  <input type="range" min={0} max={100} step={1}
+                    value={100 - (selectedLayer.backdrop_opacity ?? 65)}
+                    onChange={event => onUpdateLayer({ ...selectedLayer, backdrop_opacity: 100 - event.target.valueAsNumber })} />
+                </label>
+              </>
+            )}
+
             {/* Liquid Glass Effect directly on the AIO LCD */}
             <label className="checkbox-row">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

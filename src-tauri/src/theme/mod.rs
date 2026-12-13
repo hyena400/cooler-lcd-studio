@@ -94,6 +94,10 @@ pub enum Layer {
         quota_radius: Option<f32>,
         backdrop: bool,
         #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
+        #[serde(default)]
         glass: bool,
     },
     Text {
@@ -108,6 +112,10 @@ pub enum Layer {
         font_weight: u16,
         color: String,
         backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
         #[serde(default)]
         glass: bool,
     },
@@ -137,6 +145,10 @@ pub enum Layer {
         #[serde(default)]
         backdrop: bool,
         #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
+        #[serde(default)]
         glass: bool,
     },
     BarGauge {
@@ -152,6 +164,10 @@ pub enum Layer {
         track_color: String,
         #[serde(default)]
         backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
         #[serde(default)]
         glass: bool,
     },
@@ -245,6 +261,8 @@ impl Theme {
                     color: "#7AD3FF".into(),
                     track_color: "#FFFFFF24".into(),
                     backdrop: false,
+                    backdrop_color: None,
+                    backdrop_opacity: None,
                     glass: true,
                 },
                 Layer::SensorValue {
@@ -271,6 +289,8 @@ impl Theme {
                     quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
                     quota_radius: None,
                     backdrop: false,
+                    backdrop_color: None,
+                    backdrop_opacity: None,
                     glass: false,
                 },
                 Layer::RingGauge {
@@ -291,6 +311,8 @@ impl Theme {
                     color: "#FFB020".into(),
                     track_color: "#FFFFFF24".into(),
                     backdrop: false,
+                    backdrop_color: None,
+                    backdrop_opacity: None,
                     glass: true,
                 },
                 Layer::SensorValue {
@@ -317,6 +339,8 @@ impl Theme {
                     quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
                     quota_radius: None,
                     backdrop: false,
+                    backdrop_color: None,
+                    backdrop_opacity: None,
                     glass: false,
                 },
                 Layer::BarGauge {
@@ -331,6 +355,8 @@ impl Theme {
                     color: "#5DD39E".into(),
                     track_color: "#FFFFFF24".into(),
                     backdrop: false,
+                    backdrop_color: None,
+                    backdrop_opacity: None,
                     glass: true,
                 },
             ],

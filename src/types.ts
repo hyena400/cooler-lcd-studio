@@ -33,6 +33,8 @@ export type Layer =
       quota_arc_gap?: number;
       quota_radius?: number | null;
       backdrop: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
       glass?: boolean;
     }
   | {
@@ -46,6 +48,8 @@ export type Layer =
       font_weight?: number;
       color: string;
       backdrop: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
       glass?: boolean;
     }
   | {
@@ -67,6 +71,8 @@ export type Layer =
       color: string;
       track_color: string;
       backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
       glass?: boolean;
     }
   | {
@@ -82,6 +88,8 @@ export type Layer =
       color: string;
       track_color: string;
       backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
       glass?: boolean;
     };
 

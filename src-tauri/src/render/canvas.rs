@@ -317,6 +317,49 @@ fn ring_font_size(radius: f32, thickness: f32, custom: Option<f32>) -> f32 {
         .clamp(8.0, (inner * 0.95).clamp(8.0, 72.0))
 }
 
+const BACKDROP_PADDING: f32 = 5.0;
+
+fn backdrop_padding(layer: &Layer) -> f32 {
+    let (enabled, opacity) = match layer {
+        Layer::SensorValue {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::Text {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::RingGauge {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::BarGauge {
+            backdrop,
+            backdrop_opacity,
+            ..
+        } => (*backdrop, backdrop_opacity.unwrap_or(65)),
+    };
+    if enabled && opacity != 0 {
+        BACKDROP_PADDING
+    } else {
+        0.0
+    }
+}
+
+fn layer_bounds(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32, f32, f32, f32) {
+    let (left, top, width, height) = layer_footprint(layer, sensors, height);
+    let padding = backdrop_padding(layer);
+    (
+        left - padding,
+        top - padding,
+        width + padding * 2.0,
+        height + padding * 2.0,
+    )
+}
+
 fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32, f32, f32, f32) {
     match layer {
         Layer::RingGauge {
@@ -437,8 +480,11 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
                             *quota_arc_gap,
                             *concentric_quota,
                         );
-                        let (inner_radius, inner_stroke, inner_y) =
-                            fit_weekly_center(weekly, (top, bottom), height);
+                        let (inner_radius, inner_stroke, inner_y) = fit_weekly_center(
+                            weekly,
+                            (top, bottom),
+                            height - 2.0 * backdrop_padding(layer),
+                        );
                         let edge = top.max(inner_radius + inner_stroke * 0.5);
                         let upper = (-top).min(inner_y - inner_radius - inner_stroke * 0.5);
                         let lower_arc = inner_y
@@ -485,7 +531,7 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
 fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -> Layer {
     let mut fitted = layer.clone();
     for _ in 0..8 {
-        let (_, _, w, h) = layer_footprint(&fitted, sensors, height);
+        let (_, _, w, h) = layer_bounds(&fitted, sensors, height);
         let scale = ((width - 2.0) / w).min((height - 2.0) / h);
         if scale >= 1.0 {
             break;
@@ -515,7 +561,7 @@ fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -
             }
         }
     }
-    let (left, top, w, h) = layer_footprint(&fitted, sensors, height);
+    let (left, top, w, h) = layer_bounds(&fitted, sensors, height);
     let (x, y) = match &mut fitted {
         Layer::SensorValue { x, y, .. }
         | Layer::Text { x, y, .. }
@@ -601,7 +647,7 @@ fn draw_widget_backdrop(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnap
     if opacity == 0 {
         return;
     }
-    let (left, top, width, height) = layer_footprint(layer, sensors, pixmap.height() as f32);
+    let (left, top, width, height) = layer_bounds(layer, sensors, pixmap.height() as f32);
     let [r, g, b, _] = parse_hex_color(color);
     let alpha = (u16::from(opacity) * 255 + 50) / 100;
     let color = format!("#{r:02X}{g:02X}{b:02X}{alpha:02X}");
@@ -611,7 +657,7 @@ fn draw_widget_backdrop(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnap
         y + top,
         width,
         height,
-        (height * 0.22).min(16.0),
+        (height * 0.22).clamp(7.0, 19.0),
         &color,
     );
 }
@@ -865,8 +911,11 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                         *concentric_quota,
                     );
                     let outer = horseshoe_extent(radius, stroke, *glass, dial_font);
-                    let (inner_radius, inner_stroke, inner_offset) =
-                        fit_weekly_center(weekly_geometry, outer, pixmap.height() as f32);
+                    let (inner_radius, inner_stroke, inner_offset) = fit_weekly_center(
+                        weekly_geometry,
+                        outer,
+                        pixmap.height() as f32 - 2.0 * backdrop_padding(layer),
+                    );
                     let weekly =
                         (sensors.value_of(&weekly_id).unwrap_or_default() / 100.0).clamp(0.0, 1.0);
 
@@ -1745,6 +1794,25 @@ mod tests {
             (sample.red(), sample.green(), sample.blue(), sample.alpha()),
             (102, 0, 0, 102)
         );
+        let (left, top, width, height) = layer_footprint(&layer, &sensors, 240.0);
+        let (plate_left, plate_top, plate_width, plate_height) =
+            layer_bounds(&layer, &sensors, 240.0);
+        assert_eq!(
+            (plate_left, plate_top, plate_width, plate_height),
+            (left - 5.0, top - 5.0, width + 10.0, height + 10.0)
+        );
+        let outer_x = (140.0 + plate_left).ceil() as u32;
+        let outer_y = (110.0 + plate_top).ceil() as u32;
+        assert_eq!(pixels.pixel(outer_x + 2, 140).unwrap().alpha(), 102);
+        assert_eq!(pixels.pixel(outer_x + 1, outer_y + 1).unwrap().alpha(), 0);
+        let mut edge_data = data.clone();
+        edge_data["y"] = 240.into();
+        let edge_layer = serde_json::from_value(edge_data).unwrap();
+        let fitted = fit_layer(&edge_layer, &sensors, 280.0, 240.0);
+        let mut edge_pixels = Pixmap::new(280, 240).unwrap();
+        draw_widget_backdrop(&mut edge_pixels, &fitted, &sensors);
+        assert_eq!(edge_pixels.pixel(140, 238).unwrap().alpha(), 102);
+        assert_eq!(edge_pixels.pixel(140, 239).unwrap().alpha(), 0);
         assert_eq!(pixels.pixel(140, 200).unwrap().alpha(), 0);
         let mut transparent = data;
         transparent["backdrop_opacity"] = 0.into();

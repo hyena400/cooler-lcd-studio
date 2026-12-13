@@ -1,5 +1,5 @@
 import { useLocale } from "../lib/i18n";
-import { getLayerBounds, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
+import { getLayerBounds, getLayerContentBounds, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
 import { useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -56,7 +56,7 @@ const SNAP_THRESHOLD = 3;
 function WidgetBackdrop({ layer }: { layer: Layer }) {
   if (!layer.backdrop) return null;
   const { left, top, width, height } = getLayerBounds(layer);
-  return <rect x={left} y={top} width={width} height={height} rx={Math.min(16, height * 0.22)}
+  return <rect x={left} y={top} width={width} height={height} rx={Math.min(19, Math.max(7, height * 0.22))}
     fill={layer.backdrop_color ?? '#0D0F14'} fillOpacity={(layer.backdrop_opacity ?? 65) / 100} />;
 }
 
@@ -429,7 +429,7 @@ export function ScreenStage({
                   const shape = ai ? layer.quota_shape ?? 'card' : 'text';
                   const value = sensors.readings.find(s => s.id === layer.sensor_id.replace('reset', 'pct'))?.value ?? 0;
                   const fraction = Math.max(0, Math.min(1, value / 100));
-                  const { left, top, width, height } = getLayerBounds(layer);
+                  const { left, top, width, height } = getLayerContentBounds(layer);
                   const radius = layer.quota_radius == null ? width * 0.45 : Math.max(24, Math.min(160, layer.quota_radius));
                   const dialFont = layer.quota_radius == null ? layer.font_size : Math.min(layer.font_size, radius / 1.75);
                   const dial = shape === 'ring' || shape === 'horseshoe';

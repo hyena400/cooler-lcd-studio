@@ -25,7 +25,15 @@ export function ringFontSize(layer: Extract<Layer, { kind: 'ring_gauge' }>) {
   return Math.min(Math.max(8, layer.font_size ?? inner * 0.72), Math.max(8, Math.min(72, inner * 0.95)));
 }
 
+const BACKDROP_PADDING = 5;
+
 export function getLayerBounds(layer: Layer): Bounds {
+  const { left, top, width, height } = getLayerContentBounds(layer);
+  const padding = layer.backdrop && (layer.backdrop_opacity ?? 65) > 0 ? BACKDROP_PADDING : 0;
+  return { left: left - padding, top: top - padding, width: width + padding * 2, height: height + padding * 2 };
+}
+
+export function getLayerContentBounds(layer: Layer): Bounds {
   switch (layer.kind) {
     case 'ring_gauge': {
       const edge = layer.radius + (layer.glass ? layer.thickness * 0.9 + 10.75 : layer.thickness * 0.5);

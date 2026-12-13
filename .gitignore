@@ -1,0 +1,28 @@
+# Rust / Tauri
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/Thermalright LCD.exe
+
+# Node / Frontend
+/node_modules/
+/dist/
+*.local
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local builds, sensor data and credentials
+/Cooler LCD Studio.exe
+/src-tauri/assets/*.bin
+/AMDFamily17.bin
+**/__pycache__/
+.env
+.env.*
+*.log
+*.pfx
+*.pem
+ai_quota.json

@@ -1,0 +1,489 @@
+import { useLocale } from "./lib/i18n";
+import { useEffect, useRef, useState } from 'react';
+import { fitLayer } from './lib/layerBounds';
+import { Inspector } from './components/Inspector';
+import { LayerSidebar } from './components/LayerSidebar';
+import { ScreenStage } from './components/ScreenStage';
+import { SettingsModal } from './components/SettingsModal';
+import { TopBar } from './components/TopBar';
+import {
+  applyTheme,
+  deleteTheme,
+  previewLayers,
+  getBootstrapState,
+  isTauriRuntime,
+  importTrccTheme,
+  listenPreview,
+  listenSensors,
+  pickMediaFile,
+  pickTrccFile,
+  relaunchAsAdmin,
+  setPaused,
+  setScreenOff,
+  stepFrame,
+  updateSettings,
+} from './lib/ipc';
+import {
+  BACKGROUND_LAYER_ID,
+  type AppSettings,
+  type ContrastReport,
+  type DisplayProfile,
+  type DisplayStatus,
+  type Layer,
+  type LayerBoxes,
+  type MediaTransform,
+  type SensorSnapshot,
+  type Theme,
+} from './types';
+
+export function App() {
+  const { t } = useLocale();
+  const [themeToDelete, setThemeToDelete] = useState<Theme | null>(null);
+  const [deletingTheme, setDeletingTheme] = useState(false);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (themeToDelete) deleteDialog.current?.showModal();
+  }, [themeToDelete]);
+  const [themes, setThemes] = useState<Theme[]>([]);
+  const [draft, setDraft] = useState<Theme | null>(null);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [profiles, setProfiles] = useState<DisplayProfile[]>([]);
+  const [sensors, setSensors] = useState<SensorSnapshot>({ readings: [] });
+  const [status, setStatus] = useState<DisplayStatus>({
+    connected: false,
+    model_name: 'Cooler LCD Studio',
+    width: 640,
+    height: 480,
+    fps: 0,
+    paused: false,
+    fullscreen_throttled: false,
+    error: null,
+  });
+  const [boxes, setBoxes] = useState<LayerBoxes>({});
+  const [draggingLayer, setDraggingLayer] = useState(false);
+  const [previewBase64, setPreviewBase64] = useState<string | null>(null);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [totalFrames, setTotalFrames] = useState(1);
+  const [contrast, setContrast] = useState<ContrastReport[]>([]);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+
+  const [error, setError] = useState<string | null>(null);
+  const savedTheme = useRef<Theme | null>(null);
+  const reportError = (reason: unknown) => setError(String(reason));
+  const run = (action: () => Promise<unknown>) => {
+    void action().catch(reportError);
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    let lastMediaError: string | null = null;
+    const subscriptions: Array<() => void> = [];
+    const subscribe = (pending: Promise<() => void>) => {
+      pending.then((stop) => {
+        if (disposed) stop();
+        else subscriptions.push(stop);
+      }).catch((reason) => {
+        if (!disposed) reportError(reason);
+      });
+    };
+
+    getBootstrapState().then((boot) => {
+      if (disposed) return;
+      savedTheme.current = boot.active_theme;
+      setThemes(boot.themes);
+      setDraft(boot.active_theme);
+      setSettings(boot.settings);
+      setProfiles(boot.profiles);
+      setSensors(boot.sensors);
+      setStatus(boot.status);
+      setSelectedLayerId(boot.active_theme.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+    }).catch((reason) => {
+      if (!disposed) reportError(reason);
+    });
+
+    subscribe(listenPreview((payload) => {
+      if (disposed) return;
+      if (payload.media_error && payload.media_error !== lastMediaError) {
+        reportError(payload.media_error);
+      }
+      lastMediaError = payload.media_error;
+      setBoxes(payload.boxes);
+      setPreviewBase64(payload.jpeg_base64);
+      setFrameIndex(payload.frame_index);
+      setTotalFrames(payload.total_frames);
+      setContrast(payload.contrast);
+      setStatus(payload.status);
+    }));
+    subscribe(listenSensors((snap) => {
+      if (!disposed) setSensors(snap);
+    }));
+
+    return () => {
+      disposed = true;
+      subscriptions.forEach((stop) => stop());
+    };
+  }, []);
+
+  const pendingPreview = useRef<Theme | null>(null);
+  const previewFrame = useRef<number | null>(null);
+
+  useEffect(() => {
+    pendingPreview.current = draft;
+    if (previewFrame.current !== null || !isTauriRuntime()) return;
+    previewFrame.current = requestAnimationFrame(() => {
+      previewFrame.current = null;
+      const next = pendingPreview.current;
+      if (!next || next === savedTheme.current || next.id !== savedTheme.current?.id) return;
+      void previewLayers(next.id, next.layers).catch(reportError);
+    });
+  }, [draft]);
+
+  useEffect(() => () => {
+    if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
+    previewFrame.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!draft || draggingLayer || themeToDelete || draft === savedTheme.current) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      applyTheme(draft).then((updatedList) => {
+        if (!cancelled) {
+          savedTheme.current = draft;
+          setThemes(updatedList);
+        }
+      }).catch(reason => {
+        void previewLayers(draft.id, null).catch(reportError);
+        reportError(reason);
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [draft, draggingLayer, themeToDelete]);
+
+  if (!draft || !settings) {
+    return (
+      <div className="stage" style={{ height: '100vh' }}>
+        <span style={{ color: 'var(--text-2)' }}>{error ?? t("Загрузка Cooler LCD Studio…")}</span>
+        {error && <button className="btn" onClick={() => location.reload()}>{t("Повторить")}</button>}
+      </div>
+    );
+  }
+
+  const patchTheme = (patch: Partial<Theme>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handleUpdateLayer = (updated: Layer) => {
+    setDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            layers: prev.layers.map((l) => (l.id === updated.id ? (isTauriRuntime() ? updated : fitLayer(updated, status.width, status.height)) : l)),
+          }
+        : prev,
+    );
+  };
+
+  const handleAddLayer = (kind: Layer['kind']) => {
+    const id = `${kind}-${Date.now()}`;
+    const cx = Math.round(status.width / 2);
+    const cy = Math.round(status.height / 2);
+    let layer: Layer;
+    switch (kind) {
+      case 'sensor_value':
+        layer = {
+          kind: 'sensor_value',
+          id,
+          sensor_id: 'cpu.temp',
+          label: 'CPU',
+          x: cx,
+          y: cy,
+          font_size: 44,
+          font_family: 'segoe_ui',
+          font_weight: 700,
+          color: '#F4EFE6',
+          label_color: '#B4BDD0',
+          show_unit: true,
+          decimals: 0,
+          backdrop: false,
+          glass: true,
+        };
+        break;
+      case 'text':
+        layer = {
+          kind: 'text',
+          id,
+          content: 'THERMALRIGHT',
+          x: cx,
+          y: cy,
+          font_size: 28,
+          font_family: 'segoe_ui',
+          font_weight: 700,
+          color: '#F4EFE6',
+          backdrop: false,
+          glass: true,
+        };
+        break;
+      case 'ring_gauge':
+        layer = {
+          kind: 'ring_gauge',
+          id,
+          sensor_id: 'cpu.load',
+          style: 'horseshoe',
+          x: cx,
+          y: cy,
+          radius: 76,
+          thickness: 14,
+          min_value: 0,
+          max_value: 100,
+          color: '#7AD3FF',
+          track_color: '#FFFFFF24',
+          glass: true,
+        };
+        break;
+      case 'bar_gauge':
+        layer = {
+          kind: 'bar_gauge',
+          id,
+          sensor_id: 'ram.load',
+          x: Math.max(20, cx - 120),
+          y: cy,
+          width: 240,
+          height: 14,
+          min_value: 0,
+          max_value: 100,
+          color: '#5EE3A8',
+          track_color: '#FFFFFF24',
+          glass: true,
+        };
+        break;
+    }
+    patchTheme({ layers: [...draft.layers, fitLayer(layer, status.width, status.height)] });
+    setSelectedLayerId(id);
+  };
+
+  const handleAddAiQuotaLayer = (service: 'chatgpt' | 'antigravity' | 'claude') => {
+    const sensor_id = `ai.${service}.short`;
+    const existing = draft.layers.find(layer =>
+      layer.kind === 'sensor_value' && layer.sensor_id === sensor_id && layer.paired_quota,
+    );
+    if (existing) {
+      setSelectedLayerId(existing.id);
+      return;
+    }
+    const presets = {
+      chatgpt: { title: 'ChatGPT', color: '#5EE3A8', column: 0 },
+      antigravity: { title: 'Antigravity', color: '#7AD3FF', column: 1 },
+      claude: { title: 'Claude', color: '#FFD0A8', column: 2 },
+    };
+    const { title, color, column } = presets[service];
+    const layer: Layer = {
+      kind: 'sensor_value',
+      id: `ai-${service}-${Date.now()}`,
+      sensor_id,
+      label: title,
+      x: Math.round(status.width * (column + 0.5) / 3),
+      y: Math.round(status.height / 2),
+      font_size: Math.max(12, Math.min(28, Math.floor(status.width / 17))),
+      font_family: 'calibri',
+      font_weight: 700,
+      color,
+      label_color: '#E4EBFA',
+      show_unit: true,
+      decimals: 0,
+      backdrop: false,
+      glass: false,
+      quota_shape: 'horseshoe',
+      paired_quota: true,
+      concentric_quota: true,
+    };
+    patchTheme({ layers: [...draft.layers, fitLayer(layer, status.width, status.height)] });
+    setSelectedLayerId(layer.id);
+  };
+
+  const handleDeleteLayer = (id: string) => {
+    const next = draft.layers.filter((l) => l.id !== id);
+    patchTheme({ layers: next });
+    if (selectedLayerId === id) {
+      setSelectedLayerId(next[0]?.id ?? null);
+    }
+  };
+
+  const handleDeleteTheme = async () => {
+    if (!themeToDelete || deletingTheme) return;
+    setDeletingTheme(true);
+    try {
+      const remaining = await deleteTheme(themeToDelete.id);
+      setThemes(remaining);
+      if (draft.id === themeToDelete.id && remaining[0]) {
+        const replacement = remaining[0];
+        savedTheme.current = replacement;
+        setDraft(replacement);
+        setSettings(prev => prev ? { ...prev, active_theme_id: replacement.id } : prev);
+        setSelectedLayerId(replacement.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+      }
+      setThemeToDelete(null);
+    } finally {
+      setDeletingTheme(false);
+    }
+  };
+
+  const handlePickBackground = async () => {
+    const path = await pickMediaFile();
+    if (!path) return;
+    const isZt = path.toLowerCase().endsWith('.zt');
+    patchTheme({
+      background: isZt ? { kind: 'trcc_zt', path } : { kind: 'media', path },
+      background_transform: {
+        offset_x: 0,
+        offset_y: 0,
+        scale: 1,
+        fit: 'contain',
+      },
+    });
+    setSelectedLayerId(BACKGROUND_LAYER_ID);
+  };
+
+  const handleUpdateBackgroundTransform = (next: MediaTransform) => {
+    patchTheme({ background_transform: next });
+  };
+
+  const handleImportTrcc = async () => {
+    const path = await pickTrccFile();
+    if (!path) return;
+    const imported = await importTrccTheme(path);
+    savedTheme.current = imported;
+    setDraft(imported);
+    setSelectedLayerId(imported.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+    setThemes((prev) => [imported, ...prev.filter((t) => t.id !== imported.id)]);
+  };
+
+  const handleTogglePause = async () => {
+    const next = await setPaused(!status.paused);
+    setStatus((prev) => ({ ...prev, paused: next }));
+  };
+
+  const handleToggleScreenOff = async () => {
+    const next = await setScreenOff(!status.screen_off);
+    setStatus((prev) => ({ ...prev, screen_off: next }));
+  };
+
+  const handleStepFrame = async (delta: number) => {
+    await stepFrame(delta);
+    setStatus((prev) => ({ ...prev, paused: true }));
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    setSettings(await updateSettings(next));
+  };
+
+  const selectedLayer = draft.layers.find((l) => l.id === selectedLayerId) ?? null;
+  const cpuTempVal = sensors.readings.find((r) => r.id === 'cpu.temp')?.value ?? 0;
+
+  return (
+    <div className="app-shell">
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          <button className="btn" onClick={() => setError(null)}>{t("Закрыть")}</button>
+        </div>
+      )}
+      <TopBar
+        themeName={draft.name}
+        screenOff={Boolean(status.screen_off)}
+        cpuTempUnavailable={cpuTempVal <= 0}
+        status={status}
+        onNameChange={(name) => patchTheme({ name })}
+        onToggleScreenOff={() => run(handleToggleScreenOff)}
+        onEnableCpuSensors={() => {
+          run(relaunchAsAdmin);
+        }}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+
+      <div className="workspace">
+        <LayerSidebar
+          background={draft.background}
+          backgroundScale={draft.background_transform?.scale ?? 1}
+          layers={draft.layers}
+          selectedLayerId={selectedLayerId}
+          sensors={sensors}
+          themes={themes}
+          activeThemeId={draft.id}
+          onSelectLayer={setSelectedLayerId}
+          onAddLayer={handleAddLayer}
+          onAddAiQuotaLayer={handleAddAiQuotaLayer}
+          onDeleteLayer={handleDeleteLayer}
+          onSelectTheme={(t) => {
+            setDraft(t);
+            setSelectedLayerId(t.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+          }}
+          onDeleteTheme={setThemeToDelete}
+          onImportTrcc={() => run(handleImportTrcc)}
+        />
+
+        <ScreenStage
+          theme={draft}
+          status={status}
+          sensors={sensors}
+          previewBase64={previewBase64}
+          boxes={boxes}
+          onDraggingLayer={setDraggingLayer}
+          frameIndex={frameIndex}
+          totalFrames={totalFrames}
+          selectedLayerId={selectedLayerId}
+          onSelectLayer={setSelectedLayerId}
+          onUpdateLayer={handleUpdateLayer}
+          onUpdateBackgroundTransform={handleUpdateBackgroundTransform}
+          onTogglePause={() => run(handleTogglePause)}
+          onStepFrame={(value) => run(() => handleStepFrame(value))}
+        />
+
+        <Inspector
+          theme={draft}
+          screenWidth={status.width}
+          screenHeight={status.height}
+          selectedLayerId={selectedLayerId}
+          selectedLayer={selectedLayer}
+          sensors={sensors}
+          contrastReports={contrast}
+          onUpdateLayer={handleUpdateLayer}
+          onUpdateBackgroundTransform={handleUpdateBackgroundTransform}
+          onPickBackground={() => run(handlePickBackground)}
+          onUpdateTheme={patchTheme}
+        />
+      </div>
+
+      {themeToDelete && (
+        <dialog ref={deleteDialog} className="modal theme-delete-dialog" aria-labelledby="delete-theme-title"
+          onCancel={event => {
+            event.preventDefault();
+            if (!deletingTheme) setThemeToDelete(null);
+          }}>
+          <h2 id="delete-theme-title">{t("Точно удалить?")}</h2>
+          <p>{t("Тема «{name}» будет удалена.", { name: themeToDelete.name })}</p>
+          <div className="theme-delete-actions">
+            <button type="button" className="btn" autoFocus disabled={deletingTheme}
+              onClick={() => setThemeToDelete(null)}>{t("Отмена")}</button>
+            <button type="button" className="btn theme-delete" disabled={deletingTheme}
+              onClick={() => run(handleDeleteTheme)}>{t("Удалить")}</button>
+          </div>
+        </dialog>
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          sensors={sensors}
+          profiles={profiles}
+          onSave={(value) => run(() => handleSaveSettings(value))}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+    </div>
+  );
+}

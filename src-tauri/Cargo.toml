@@ -1,0 +1,60 @@
+[package]
+name = "cooler-lcd-studio"
+version = "0.1.0"
+description = "Windows editor and controller for Thermalright Vision cooler LCD screens"
+license = "GPL-3.0-only"
+edition = "2021"
+
+[lib]
+name = "cooler_lcd_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Async runtime & USB transport (WinUSB native on Windows, no Zadig required)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process"] }
+nusb = "0.1"
+
+# Image & 2D vector/text compositing
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+base64 = "0.22"
+
+# System telemetry
+sysinfo = "0.33"
+tauri-plugin-single-instance = "2"
+
+# Windows fullscreen game detection, HWiNFO shared memory, PawnIO & native APIs
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
+
+[dev-dependencies]
+tempfile = "3"

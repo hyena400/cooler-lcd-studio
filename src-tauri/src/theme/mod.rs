@@ -1,0 +1,477 @@
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+
+/// Background media source for a theme.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundSource {
+    Solid { color: String },
+    Media { path: String },
+    TrccZt { path: String },
+}
+
+pub(crate) const DEFAULT_QUOTA_ARC_GAP: f32 = 2.0;
+
+fn default_quota_arc_gap() -> f32 {
+    DEFAULT_QUOTA_ARC_GAP
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_font_family() -> String {
+    "segoe_ui".into()
+}
+
+fn default_font_weight() -> u16 {
+    700
+}
+
+/// Visual style for ring/arc gauges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GaugeStyle {
+    #[default]
+    Horseshoe,
+    Circle,
+    Semi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaShape {
+    #[default]
+    Card,
+    Ring,
+    Horseshoe,
+    Bar,
+    Text,
+}
+
+/// Visual layer drawn on top of the background.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Layer {
+    SensorValue {
+        id: String,
+        sensor_id: String,
+        label: String,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        #[serde(default = "default_font_family")]
+        font_family: String,
+        #[serde(default = "default_font_weight")]
+        font_weight: u16,
+        color: String,
+        label_color: String,
+        show_unit: bool,
+        decimals: u8,
+        #[serde(default)]
+        quota_shape: QuotaShape,
+        #[serde(default = "default_true")]
+        show_percent: bool,
+        #[serde(default = "default_true")]
+        show_timer: bool,
+        #[serde(default)]
+        paired_quota: bool,
+        #[serde(default)]
+        concentric_quota: bool,
+        #[serde(default)]
+        quota_outer_stroke: Option<f32>,
+        #[serde(default)]
+        quota_inner_stroke: Option<f32>,
+        #[serde(default)]
+        quota_inner_offset_y: f32,
+        #[serde(default = "default_quota_arc_gap")]
+        quota_arc_gap: f32,
+        #[serde(default)]
+        quota_radius: Option<f32>,
+        backdrop: bool,
+        #[serde(default)]
+        glass: bool,
+    },
+    Text {
+        id: String,
+        content: String,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        #[serde(default = "default_font_family")]
+        font_family: String,
+        #[serde(default = "default_font_weight")]
+        font_weight: u16,
+        color: String,
+        backdrop: bool,
+        #[serde(default)]
+        glass: bool,
+    },
+    RingGauge {
+        id: String,
+        sensor_id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        style: GaugeStyle,
+        #[serde(default = "default_font_family")]
+        font_family: String,
+        #[serde(default)]
+        font_weight: Option<u16>,
+        #[serde(default)]
+        font_size: Option<f32>,
+        #[serde(default = "default_true")]
+        show_percent: bool,
+        x: f32,
+        y: f32,
+        radius: f32,
+        thickness: f32,
+        min_value: f32,
+        max_value: f32,
+        color: String,
+        track_color: String,
+        #[serde(default)]
+        glass: bool,
+    },
+    BarGauge {
+        id: String,
+        sensor_id: String,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        min_value: f32,
+        max_value: f32,
+        color: String,
+        track_color: String,
+        #[serde(default)]
+        glass: bool,
+    },
+}
+
+impl Layer {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::SensorValue { id, .. }
+            | Self::Text { id, .. }
+            | Self::RingGauge { id, .. }
+            | Self::BarGauge { id, .. } => id,
+        }
+    }
+}
+
+/// How the background image/video is fitted to the LCD panel before user scale/pan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundFit {
+    #[default]
+    Contain,
+    Cover,
+    Stretch,
+}
+
+/// Position, scale, and fit mode for the background media layer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MediaTransform {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub scale: f32,
+    #[serde(default)]
+    pub fit: BackgroundFit,
+}
+
+impl Default for MediaTransform {
+    fn default() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
+            fit: BackgroundFit::Contain,
+        }
+    }
+}
+
+/// Complete theme definition persisted as JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    pub background: BackgroundSource,
+    #[serde(default)]
+    pub background_transform: MediaTransform,
+    pub brightness: u8,
+    pub rotation: u16,
+    pub target_fps: u32,
+    pub layers: Vec<Layer>,
+}
+
+impl Theme {
+    /// Creates a clean starter theme with CPU/GPU telemetry and ring gauges.
+    pub fn default_starter() -> Self {
+        Self {
+            id: "starter-obsidian".into(),
+            name: "Obsidian Telemetry".into(),
+            background: BackgroundSource::Solid {
+                color: "#12151C".into(),
+            },
+            background_transform: MediaTransform::default(),
+            brightness: 100,
+            rotation: 0,
+            target_fps: 24,
+            layers: vec![
+                Layer::RingGauge {
+                    id: "ring-cpu".into(),
+                    sensor_id: "cpu.temp".into(),
+                    show_percent: false,
+                    label: String::new(),
+                    style: GaugeStyle::Horseshoe,
+                    font_family: default_font_family(),
+                    font_weight: None,
+                    font_size: None,
+                    x: 165.0,
+                    y: 235.0,
+                    radius: 96.0,
+                    thickness: 14.0,
+                    min_value: 20.0,
+                    max_value: 100.0,
+                    color: "#7AD3FF".into(),
+                    track_color: "#FFFFFF24".into(),
+                    glass: true,
+                },
+                Layer::SensorValue {
+                    id: "val-cpu".into(),
+                    sensor_id: "cpu.temp".into(),
+                    label: "CPU".into(),
+                    x: 165.0,
+                    y: 235.0,
+                    font_size: 46.0,
+                    font_family: "segoe_ui".into(),
+                    font_weight: 700,
+                    color: "#F4EFE6".into(),
+                    label_color: "#B4BDD0".into(),
+                    show_unit: true,
+                    decimals: 0,
+                    quota_shape: QuotaShape::Card,
+                    show_percent: true,
+                    show_timer: true,
+                    paired_quota: false,
+                    concentric_quota: false,
+                    quota_outer_stroke: None,
+                    quota_inner_stroke: None,
+                    quota_inner_offset_y: 0.0,
+                    quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
+                    quota_radius: None,
+                    backdrop: false,
+                    glass: false,
+                },
+                Layer::RingGauge {
+                    id: "ring-gpu".into(),
+                    sensor_id: "gpu.temp".into(),
+                    show_percent: false,
+                    label: String::new(),
+                    style: GaugeStyle::Horseshoe,
+                    font_family: default_font_family(),
+                    font_weight: None,
+                    font_size: None,
+                    x: 475.0,
+                    y: 235.0,
+                    radius: 96.0,
+                    thickness: 14.0,
+                    min_value: 20.0,
+                    max_value: 95.0,
+                    color: "#FFB020".into(),
+                    track_color: "#FFFFFF24".into(),
+                    glass: true,
+                },
+                Layer::SensorValue {
+                    id: "val-gpu".into(),
+                    sensor_id: "gpu.temp".into(),
+                    label: "GPU".into(),
+                    x: 475.0,
+                    y: 235.0,
+                    font_size: 46.0,
+                    font_family: "segoe_ui".into(),
+                    font_weight: 700,
+                    color: "#F4EFE6".into(),
+                    label_color: "#B4BDD0".into(),
+                    show_unit: true,
+                    decimals: 0,
+                    quota_shape: QuotaShape::Card,
+                    show_percent: true,
+                    show_timer: true,
+                    paired_quota: false,
+                    concentric_quota: false,
+                    quota_outer_stroke: None,
+                    quota_inner_stroke: None,
+                    quota_inner_offset_y: 0.0,
+                    quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
+                    quota_radius: None,
+                    backdrop: false,
+                    glass: false,
+                },
+                Layer::BarGauge {
+                    id: "bar-ram".into(),
+                    sensor_id: "ram.load".into(),
+                    x: 120.0,
+                    y: 410.0,
+                    width: 400.0,
+                    height: 14.0,
+                    min_value: 0.0,
+                    max_value: 100.0,
+                    color: "#5DD39E".into(),
+                    track_color: "#FFFFFF24".into(),
+                    glass: true,
+                },
+            ],
+        }
+    }
+}
+
+/// Application settings persisted alongside themes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub active_theme_id: String,
+    pub model_override_id: Option<String>,
+    pub minimize_to_tray: bool,
+    pub throttle_on_fullscreen: bool,
+    pub autostart: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            active_theme_id: "starter-obsidian".into(),
+            model_override_id: None,
+            minimize_to_tray: true,
+            throttle_on_fullscreen: true,
+            autostart: false,
+        }
+    }
+}
+
+/// File-backed JSON repository for themes and settings.
+pub struct ThemeStore {
+    root_dir: PathBuf,
+}
+
+impl ThemeStore {
+    pub fn new(root_dir: PathBuf) -> AppResult<Self> {
+        fs::create_dir_all(root_dir.join("themes"))?;
+        Ok(Self { root_dir })
+    }
+
+    fn theme_path(&self, id: &str) -> AppResult<PathBuf> {
+        let safe = sanitize_id(id)?;
+        Ok(self.root_dir.join("themes").join(format!("{safe}.json")))
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.root_dir.join("settings.json")
+    }
+
+    pub fn load_settings(&self) -> AppResult<AppSettings> {
+        let path = self.settings_path();
+        if !path.exists() {
+            let defaults = AppSettings::default();
+            self.save_settings(&defaults)?;
+            return Ok(defaults);
+        }
+        let raw = fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
+        let json = serde_json::to_string_pretty(settings)?;
+        fs::write(self.settings_path(), json)?;
+        Ok(())
+    }
+
+    pub fn list_themes(&self) -> AppResult<Vec<Theme>> {
+        let dir = self.root_dir.join("themes");
+        let mut themes = Vec::new();
+
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(theme) = serde_json::from_str::<Theme>(&raw) {
+                        themes.push(theme);
+                    }
+                }
+            }
+        }
+
+        if themes.is_empty() {
+            let starter = Theme::default_starter();
+            self.save_theme(&starter)?;
+            themes.push(starter);
+        }
+
+        themes.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(themes)
+    }
+
+    pub fn save_theme(&self, theme: &Theme) -> AppResult<()> {
+        let path = self.theme_path(&theme.id)?;
+        let json = serde_json::to_string_pretty(theme)?;
+        fs::write(path, json)?;
+        Ok(())
+    }
+
+    pub fn delete_theme(&self, id: &str) -> AppResult<()> {
+        let path = self.theme_path(id)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+fn sanitize_id(id: &str) -> AppResult<String> {
+    let cleaned: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if cleaned.is_empty() {
+        return Err(AppError::Theme(format!("invalid theme id: '{id}'")));
+    }
+    Ok(cleaned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn theme_store_creates_starter_and_persists_roundtrip() {
+        let tmp = tempdir().expect("tempdir");
+        let store = ThemeStore::new(tmp.path().to_path_buf()).expect("store");
+
+        let themes = store.list_themes().expect("list");
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].id, "starter-obsidian");
+
+        let mut custom = themes[0].clone();
+        custom.id = "custom-cyber".into();
+        custom.name = "Cyber Panel".into();
+        store.save_theme(&custom).expect("save");
+
+        let themes_after = store.list_themes().expect("list after");
+        assert_eq!(themes_after.len(), 2);
+
+        store.delete_theme("custom-cyber").expect("delete");
+        assert_eq!(store.list_themes().expect("list final").len(), 1);
+    }
+
+    #[test]
+    fn sanitize_id_blocks_path_traversal() {
+        assert!(sanitize_id("../../etc/passwd").is_ok());
+        assert_eq!(sanitize_id("../../etc/passwd").unwrap(), "etcpasswd");
+        assert!(sanitize_id("...").is_err());
+    }
+}

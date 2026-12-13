@@ -33,15 +33,16 @@ export function getLayerBounds(layer: Layer): Bounds {
         : layer.style === 'semi' ? 0 : layer.radius;
       const valueBottom = layer.show_percent === false ? 0
         : ringFontSize(layer) * 0.5;
-      const bottom = layer.glass ? edge : Math.max(arcBottom + layer.thickness / 2, valueBottom);
+      const backdropBottom = layer.backdrop && layer.style === 'semi' ? layer.radius * 0.34 : 0;
+      const bottom = layer.glass ? edge : Math.max(arcBottom + layer.thickness / 2, valueBottom, backdropBottom);
       return { left: layer.x - edge, top: layer.y - edge, width: edge * 2, height: edge + bottom };
     }
     case 'bar_gauge':
       return {
-        left: layer.x - (layer.glass ? 11 : 0),
-        top: layer.y - (layer.glass ? 9 : 0),
-        width: layer.width + (layer.glass ? 22 : 0),
-        height: layer.height + (layer.glass ? 18 : 0),
+        left: layer.x - (layer.glass || layer.backdrop ? 11 : 0),
+        top: layer.y - (layer.glass || layer.backdrop ? 9 : 0),
+        width: layer.width + (layer.glass || layer.backdrop ? 22 : 0),
+        height: layer.height + (layer.glass || layer.backdrop ? 18 : 0),
       };
     case 'sensor_value': {
       if (layer.sensor_id.startsWith('ai.')) {

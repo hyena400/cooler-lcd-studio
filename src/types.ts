@@ -66,6 +66,7 @@ export type Layer =
       max_value: number;
       color: string;
       track_color: string;
+      backdrop?: boolean;
       glass?: boolean;
     }
   | {
@@ -80,6 +81,7 @@ export type Layer =
       max_value: number;
       color: string;
       track_color: string;
+      backdrop?: boolean;
       glass?: boolean;
     };
 

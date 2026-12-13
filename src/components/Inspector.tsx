@@ -608,6 +608,12 @@ export function Inspector({
               </div>
             )}
 
+            <label className="checkbox-row">
+              {t("Полупрозрачная подложка")}
+              <input type="checkbox" checked={selectedLayer.backdrop ?? false}
+                onChange={event => onUpdateLayer({ ...selectedLayer, backdrop: event.target.checked })} />
+            </label>
+
             {/* Liquid Glass Effect directly on the AIO LCD */}
             <label className="checkbox-row">
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

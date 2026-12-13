@@ -317,6 +317,28 @@ fn ring_font_size(radius: f32, thickness: f32, custom: Option<f32>) -> f32 {
         .clamp(8.0, (inner * 0.95).clamp(8.0, 72.0))
 }
 
+const WIDGET_BACKDROP: &str = "#0D0F14A6";
+
+fn dial_backdrop_bottom(style: GaugeStyle) -> f32 {
+    match style {
+        GaugeStyle::Circle => 0.76,
+        GaugeStyle::Horseshoe => 0.55,
+        GaugeStyle::Semi => 0.34,
+    }
+}
+
+fn draw_dial_backdrop(pixmap: &mut Pixmap, x: f32, y: f32, radius: f32, style: GaugeStyle) {
+    fill_rounded_rect(
+        pixmap,
+        x - radius * 0.76,
+        y - radius * 0.76,
+        radius * 1.52,
+        radius * (0.76 + dial_backdrop_bottom(style)),
+        radius * 0.28,
+        WIDGET_BACKDROP,
+    );
+}
+
 /// Keep the entire footprint inside the visible LCD, including glass padding.
 fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -> Layer {
     let mut fitted = layer.clone();
@@ -326,6 +348,7 @@ fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -
                 radius,
                 thickness,
                 glass,
+                backdrop,
                 style,
                 show_percent,
                 font_size,
@@ -345,7 +368,14 @@ fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -
                     } else {
                         0.0
                     };
-                    (end_y + thickness * 0.5).max(value_bottom)
+                    let plate_bottom = if *backdrop {
+                        radius * dial_backdrop_bottom(*style)
+                    } else {
+                        0.0
+                    };
+                    (end_y + thickness * 0.5)
+                        .max(value_bottom)
+                        .max(plate_bottom)
                 };
                 let edge = if *glass { bottom } else { edge };
                 (-edge, -edge, edge * 2.0, edge + bottom)
@@ -354,9 +384,14 @@ fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -
                 width,
                 height,
                 glass,
+                backdrop,
                 ..
             } => {
-                let (x, y) = if *glass { (11.0, 9.0) } else { (0.0, 0.0) };
+                let (x, y) = if *glass || *backdrop {
+                    (11.0, 9.0)
+                } else {
+                    (0.0, 0.0)
+                };
                 (-x, -y, width + x * 2.0, height + y * 2.0)
             }
             Layer::SensorValue {
@@ -562,6 +597,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
             color,
             track_color,
             glass,
+            backdrop,
             ..
         } => {
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
@@ -570,6 +606,10 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
             if *glass {
                 let r_pad = *radius + *thickness * 0.9 + 10.0;
                 draw_liquid_glass_disc(pixmap, *x, *y, r_pad);
+            }
+
+            if *backdrop {
+                draw_dial_backdrop(pixmap, *x, *y, *radius, *style);
             }
 
             let (start_deg, sweep_deg) = match style {
@@ -656,6 +696,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
             color,
             track_color,
             glass,
+            backdrop,
             ..
         } => {
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
@@ -672,6 +713,17 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                 );
             }
 
+            if *backdrop {
+                fill_rounded_rect(
+                    pixmap,
+                    *x - 10.0,
+                    *y - 8.0,
+                    *width + 20.0,
+                    *height + 16.0,
+                    (*height + 16.0) * 0.5,
+                    WIDGET_BACKDROP,
+                );
+            }
             fill_rounded_rect(pixmap, *x, *y, *width, *height, *height * 0.5, track_color);
             if pct > 0.005 {
                 fill_rounded_rect(
@@ -774,6 +826,9 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                 if *glass {
                     draw_liquid_glass_disc(pixmap, *x, cy, radius + stroke);
                 }
+                if *backdrop {
+                    draw_dial_backdrop(pixmap, *x, cy, radius, GaugeStyle::Horseshoe);
+                }
                 if let Some(weekly_id) = sensor_id
                     .strip_suffix("short")
                     .filter(|_| *paired_quota)
@@ -793,6 +848,15 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                         fit_weekly_center(weekly_geometry, outer, pixmap.height() as f32);
                     let weekly =
                         (sensors.value_of(&weekly_id).unwrap_or_default() / 100.0).clamp(0.0, 1.0);
+                    if *backdrop && !*concentric_quota {
+                        draw_dial_backdrop(
+                            pixmap,
+                            *x,
+                            cy + inner_offset,
+                            inner_radius,
+                            GaugeStyle::Horseshoe,
+                        );
+                    }
                     draw_quota_arc(
                         pixmap,
                         *x,
@@ -867,6 +931,9 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     if *glass {
                         draw_liquid_glass_disc(pixmap, *x, center_y, r + stroke);
                     }
+                    if *backdrop {
+                        draw_dial_backdrop(pixmap, *x, center_y, r, GaugeStyle::Circle);
+                    }
                     draw_quota_arc(
                         pixmap, *x, center_y, r, stroke, -90.0, 360.0, fraction, color,
                     );
@@ -883,8 +950,9 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     let top = center_y - card_h * 0.5;
                     if *glass {
                         draw_liquid_glass_card(pixmap, left, top, w, h, 18.0);
-                    } else if *backdrop || is_ai {
-                        fill_rounded_rect(pixmap, left, top, w, h, 12.0, "#0D0F14CC");
+                    }
+                    if *backdrop {
+                        fill_rounded_rect(pixmap, left, top, w, h, 12.0, WIDGET_BACKDROP);
                     }
                     if bar {
                         let y_bar = top + h - stroke - 10.0;
@@ -911,7 +979,20 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                         }
                     }
                 }
-                QuotaShape::Text | QuotaShape::Horseshoe => {}
+                QuotaShape::Text => {
+                    if *backdrop {
+                        fill_rounded_rect(
+                            pixmap,
+                            *x - card_w * 0.5,
+                            center_y - card_h * 0.5,
+                            card_w,
+                            card_h,
+                            12.0,
+                            WIDGET_BACKDROP,
+                        );
+                    }
+                }
+                QuotaShape::Horseshoe => {}
             }
 
             if shape == QuotaShape::Ring {
@@ -986,7 +1067,8 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     card_h,
                     16.0,
                 );
-            } else if *backdrop {
+            }
+            if *backdrop {
                 fill_rounded_rect(
                     pixmap,
                     *x - card_w * 0.5,
@@ -994,7 +1076,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     card_w,
                     card_h,
                     10.0,
-                    "#0D0F14CC",
+                    WIDGET_BACKDROP,
                 );
             }
             draw_text_centered(
@@ -1595,6 +1677,64 @@ mod tests {
                 "{style:?}: {:?}",
                 boxes["cpu"]
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn translucent_backdrop_adds_visible_pixels_to_every_widget_style() {
+        let mut sensors = SensorSnapshot::default();
+        for (id, category) in [
+            ("cpu.load", crate::sensors::SensorCategory::Cpu),
+            ("ai.chatgpt.short", crate::sensors::SensorCategory::Ai),
+        ] {
+            sensors.readings.push(crate::sensors::SensorReading {
+                id: id.into(),
+                name: "CPU".into(),
+                category,
+                value: 40.0,
+                unit: "%".into(),
+                display_text: None,
+            });
+        }
+        let shared = serde_json::json!({
+            "id":"widget","sensor_id":"cpu.load","x":100,"y":100,"font_size":20,
+            "content":"Text","label":"CPU","color":"#FFFFFF","label_color":"#FFFFFF",
+            "show_unit":true,"decimals":0,"min_value":0,"max_value":100,"radius":36,
+            "width":84,"height":10,"thickness":5,"track_color":"#FFFFFF24","glass":false
+        });
+        for (kind, shape, ai) in [
+            ("text", "text", false),
+            ("sensor_value", "card", false),
+            ("ring_gauge", "ring", false),
+            ("bar_gauge", "bar", false),
+            ("sensor_value", "horseshoe", true),
+            ("sensor_value", "ring", true),
+            ("sensor_value", "card", true),
+            ("sensor_value", "bar", true),
+            ("sensor_value", "text", true),
+        ] {
+            let mut data = shared.clone();
+            data["kind"] = kind.into();
+            data["quota_shape"] = shape.into();
+            if ai {
+                data["sensor_id"] = "ai.chatgpt.short".into();
+            }
+            let mut changed = Vec::new();
+            for backdrop in [false, true] {
+                data["backdrop"] = backdrop.into();
+                let layer: Layer = serde_json::from_value(data.clone()).unwrap();
+                let mut pixels = Pixmap::new(200, 200).unwrap();
+                draw_layer(&mut pixels, &layer, &sensors);
+                changed.push(
+                    pixels
+                        .pixels()
+                        .iter()
+                        .filter(|pixel| pixel.alpha() == 166)
+                        .count(),
+                );
+            }
+            assert!(changed[1] > changed[0] + 30, "{kind}/{shape}: {changed:?}");
         }
     }
 

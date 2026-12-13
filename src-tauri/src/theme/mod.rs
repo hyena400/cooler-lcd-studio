@@ -135,6 +135,8 @@ pub enum Layer {
         color: String,
         track_color: String,
         #[serde(default)]
+        backdrop: bool,
+        #[serde(default)]
         glass: bool,
     },
     BarGauge {
@@ -148,6 +150,8 @@ pub enum Layer {
         max_value: f32,
         color: String,
         track_color: String,
+        #[serde(default)]
+        backdrop: bool,
         #[serde(default)]
         glass: bool,
     },
@@ -240,6 +244,7 @@ impl Theme {
                     max_value: 100.0,
                     color: "#7AD3FF".into(),
                     track_color: "#FFFFFF24".into(),
+                    backdrop: false,
                     glass: true,
                 },
                 Layer::SensorValue {
@@ -285,6 +290,7 @@ impl Theme {
                     max_value: 95.0,
                     color: "#FFB020".into(),
                     track_color: "#FFFFFF24".into(),
+                    backdrop: false,
                     glass: true,
                 },
                 Layer::SensorValue {
@@ -324,6 +330,7 @@ impl Theme {
                     max_value: 100.0,
                     color: "#5DD39E".into(),
                     track_color: "#FFFFFF24".into(),
+                    backdrop: false,
                     glass: true,
                 },
             ],

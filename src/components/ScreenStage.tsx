@@ -53,6 +53,19 @@ type DragSession =
 
 const SNAP_THRESHOLD = 3;
 
+const WIDGET_BACKDROP = '#0D0F14A6';
+
+function DialBackdrop({ x, y, radius, style }: {
+  x: number;
+  y: number;
+  radius: number;
+  style?: 'circle' | 'horseshoe' | 'semi';
+}) {
+  const bottom = style === 'horseshoe' ? 0.55 : style === 'semi' ? 0.34 : 0.76;
+  return <rect x={x - radius * 0.76} y={y - radius * 0.76} width={radius * 1.52}
+    height={radius * (0.76 + bottom)} rx={radius * 0.28} fill={WIDGET_BACKDROP} />;
+}
+
 export function ScreenStage({
   theme: savedTheme,
   status,
@@ -344,6 +357,7 @@ export function ScreenStage({
                   const transform = `rotate(${start} ${layer.x} ${layer.y})`;
                   return (
                     <g key={layer.id}>
+                      {layer.backdrop && <DialBackdrop x={layer.x} y={layer.y} radius={layer.radius} style={layer.style} />}
                       <circle
                         cx={layer.x}
                         cy={layer.y}
@@ -392,6 +406,8 @@ export function ScreenStage({
                   );
                   return (
                     <g key={layer.id}>
+                      {layer.backdrop && <rect x={layer.x - 10} y={layer.y - 8}
+                        width={layer.width + 20} height={layer.height + 16} rx={(layer.height + 16) / 2} fill={WIDGET_BACKDROP} />}
                       <rect
                         x={layer.x}
                         y={layer.y}
@@ -439,6 +455,9 @@ export function ScreenStage({
                     const timer = txt.split(' · ')[1] ?? (layer.sensor_id.endsWith('reset') ? txt : undefined);
                     return (
                       <g key={layer.id} textAnchor="middle" dominantBaseline="central">
+                        {layer.backdrop && <DialBackdrop x={layer.x} y={cy} radius={radius} style="horseshoe" />}
+                        {layer.backdrop && layer.paired_quota && !layer.concentric_quota &&
+                          <DialBackdrop x={layer.x} y={cy + inner.y} radius={inner.radius} style="horseshoe" />}
                         {arcs.map(([center, arcRadius, fill, stroke], index) => (
                           <g key={index} transform={`rotate(145 ${layer.x} ${center})`} strokeLinecap="round" fill="none">
                             <circle cx={layer.x} cy={center} r={arcRadius} stroke="#ffffff38" strokeWidth={stroke} pathLength={100} strokeDasharray={`${sweep} 100`} />
@@ -457,11 +476,14 @@ export function ScreenStage({
                   return (
                     <g key={layer.id}>
                       {dial && <>
-                        <circle cx={layer.x} cy={layer.y+8} r={radius} fill={layer.glass ? '#192232cc' : 'none'} stroke="#ffffff38" strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)} pathLength={100} strokeDasharray={`${sweep} 100`} transform={rotate} strokeLinecap="round" />
+                        {layer.backdrop && <DialBackdrop x={layer.x} y={layer.y + (layer.label ? 8 : 0)} radius={radius} />}
+                        <circle cx={layer.x} cy={layer.y+8} r={radius} fill={layer.glass && !layer.backdrop ? '#192232cc' : 'none'} stroke="#ffffff38" strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)} pathLength={100} strokeDasharray={`${sweep} 100`} transform={rotate} strokeLinecap="round" />
                         <circle cx={layer.x} cy={layer.y+8} r={radius} fill="none" stroke={layer.color} strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)}
                           pathLength={100} strokeDasharray={`${fraction * sweep} 100`} transform={rotate} strokeLinecap="round" />
                       </>}
-                      {(shape === 'card' || shape === 'bar') && <rect x={left} y={top} width={width} height={height} rx={14} fill="#192232dd" stroke="#ffffff38" />}
+                      {!dial && (layer.backdrop || (layer.glass && (shape === 'card' || shape === 'bar'))) &&
+                        <rect x={left} y={top} width={width} height={height} rx={14}
+                          fill={layer.backdrop ? WIDGET_BACKDROP : '#192232dd'} />}
                       {shape === 'bar' && <>
                         <rect x={left+12} y={top+height-13} width={width-24} height={5} rx={2} fill="#ffffff38" />
                         <rect x={left+12} y={top+height-13} width={(width-24)*fraction} height={5} rx={2} fill={layer.color} />
@@ -475,9 +497,12 @@ export function ScreenStage({
                     </g>
                   );
                 }
+                const textBounds = getLayerBounds(layer);
                 return (
-                  <text
-                    key={layer.id}
+                  <g key={layer.id}>
+                    {layer.backdrop && <rect x={textBounds.left} y={textBounds.top}
+                      width={textBounds.width} height={textBounds.height} rx={10} fill={WIDGET_BACKDROP} />}
+                    <text
                     x={layer.x}
                     y={layer.y}
                     fill={layer.color}
@@ -486,7 +511,8 @@ export function ScreenStage({
                     dominantBaseline="central"
                   >
                     {layer.content}
-                  </text>
+                    </text>
+                  </g>
                 );
               })}
             </svg>

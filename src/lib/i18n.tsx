@@ -95,6 +95,7 @@ const translations: Record<string, [string, string]> = {
   "Любой цвет": ["Custom color","自定义颜色"],
   "Цвет фона шкалы": ["Gauge track color","仪表底色"],
   "Любой цвет шкалы": ["Custom track color","自定义底色"],
+  "Полупрозрачная подложка": ["Translucent backdrop", "半透明底板"],
   "Стиль Liquid Glass на СЖО": ["Liquid Glass on the LCD","LCD 液态玻璃样式"],
   "Центрировать слой": ["Center layer","居中图层"],
   "Дисплей СЖО": ["Cooler display","水冷屏幕"],

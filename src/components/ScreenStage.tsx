@@ -53,11 +53,56 @@ type DragSession =
 
 const SNAP_THRESHOLD = 3;
 
-function WidgetBackdrop({ layer }: { layer: Layer }) {
-  if (!layer.backdrop) return null;
-  const { left, top, width, height } = getLayerBounds(layer);
-  return <rect x={left} y={top} width={width} height={height} rx={Math.min(19, Math.max(7, height * 0.22))}
-    fill={layer.backdrop_color ?? '#0D0F14'} fillOpacity={(layer.backdrop_opacity ?? 65) / 100} />;
+type BackdropPlate = ReturnType<typeof getLayerBounds> & { layer: Layer; radius: number };
+
+function platesOverlap(a: BackdropPlate, b: BackdropPlate) {
+  const horizontal = Math.min(a.left + a.width - b.left, b.left + b.width - a.left);
+  const vertical = Math.min(a.top + a.height - b.top, b.top + b.height - a.top);
+  if (horizontal <= 0 || vertical <= 0) return false;
+  const inset = a.radius + b.radius;
+  return Math.hypot(Math.max(0, inset - horizontal), Math.max(0, inset - vertical)) < inset;
+}
+
+function backdropContour({ left, top, width, height, radius: r }: BackdropPlate) {
+  const right = left + width;
+  const bottom = top + height;
+  const arc = 'A ' + r + ' ' + r + ' 0 0 1 ';
+  return [
+    'M', left + r, top, 'H', right - r, arc, right, top + r,
+    'V', bottom - r, arc, right - r, bottom, 'H', left + r,
+    arc, left, bottom - r, 'V', top + r, arc, left + r, top, 'Z',
+  ].join(' ');
+}
+
+function groupWidgetBackdrops(layers: Layer[]) {
+  const plates = layers.filter(layer => layer.backdrop && (layer.backdrop_opacity ?? 65) > 0).map(layer => {
+    const bounds = getLayerBounds(layer);
+    return { ...bounds, layer, radius: Math.min(bounds.width / 2, bounds.height / 2, 19, Math.max(7, bounds.height * 0.22)) };
+  });
+  const result = new Map<string, React.ReactNode>();
+  const visited = new Set<number>();
+  for (let start = 0; start < plates.length; start++) {
+    if (visited.has(start)) continue;
+    const pending = [start];
+    const contours: string[] = [];
+    visited.add(start);
+    let top = start;
+    while (pending.length) {
+      const current = pending.pop()!;
+      top = Math.max(top, current);
+      contours.push(backdropContour(plates[current]));
+      for (let next = 0; next < plates.length; next++) {
+        if (!visited.has(next) && platesOverlap(plates[current], plates[next])) {
+          visited.add(next);
+          pending.push(next);
+        }
+      }
+    }
+    const { layer } = plates[top];
+    result.set(plates[start].layer.id, <path d={contours.join(' ')} fillRule="nonzero"
+      fill={layer.backdrop_color ?? '#0D0F14'} fillOpacity={(layer.backdrop_opacity ?? 65) / 100} />);
+  }
+  return result;
 }
 
 export function ScreenStage({
@@ -81,6 +126,7 @@ export function ScreenStage({
     ...savedTheme,
     layers: savedTheme.layers.map(layer => fitLayer(layer, status.width, status.height)),
   };
+  const widgetBackdrops = previewBase64 ? null : groupWidgetBackdrops(theme.layers);
   const boundsOf = (layer: Layer) => boxes[layer.id] ?? getLayerBounds(layer);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragSession | null>(null);
@@ -351,7 +397,7 @@ export function ScreenStage({
                   const transform = `rotate(${start} ${layer.x} ${layer.y})`;
                   return (
                     <g key={layer.id}>
-                      <WidgetBackdrop layer={layer} />
+                      {widgetBackdrops?.get(layer.id)}
                       <circle
                         cx={layer.x}
                         cy={layer.y}
@@ -400,7 +446,7 @@ export function ScreenStage({
                   );
                   return (
                     <g key={layer.id}>
-                      <WidgetBackdrop layer={layer} />
+                      {widgetBackdrops?.get(layer.id)}
                       <rect
                         x={layer.x}
                         y={layer.y}
@@ -448,7 +494,7 @@ export function ScreenStage({
                     const timer = txt.split(' · ')[1] ?? (layer.sensor_id.endsWith('reset') ? txt : undefined);
                     return (
                       <g key={layer.id} textAnchor="middle" dominantBaseline="central">
-                        <WidgetBackdrop layer={layer} />
+                        {widgetBackdrops?.get(layer.id)}
                         {arcs.map(([center, arcRadius, fill, stroke], index) => (
                           <g key={index} transform={`rotate(145 ${layer.x} ${center})`} strokeLinecap="round" fill="none">
                             <circle cx={layer.x} cy={center} r={arcRadius} stroke="#ffffff38" strokeWidth={stroke} pathLength={100} strokeDasharray={`${sweep} 100`} />
@@ -466,7 +512,7 @@ export function ScreenStage({
                   const rotate = `rotate(-90 ${layer.x} ${layer.y+8})`;
                   return (
                     <g key={layer.id}>
-                      <WidgetBackdrop layer={layer} />
+                      {widgetBackdrops?.get(layer.id)}
                       {dial && <>
                         <circle cx={layer.x} cy={layer.y+8} r={radius} fill={layer.glass && !layer.backdrop ? '#192232cc' : 'none'} stroke="#ffffff38" strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)} pathLength={100} strokeDasharray={`${sweep} 100`} transform={rotate} strokeLinecap="round" />
                         <circle cx={layer.x} cy={layer.y+8} r={radius} fill="none" stroke={layer.color} strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)}
@@ -489,7 +535,7 @@ export function ScreenStage({
                 }
                 return (
                   <g key={layer.id}>
-                    <WidgetBackdrop layer={layer} />
+                    {widgetBackdrops?.get(layer.id)}
                     <text
                     x={layer.x}
                     y={layer.y}

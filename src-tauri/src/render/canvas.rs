@@ -65,17 +65,19 @@ pub fn compose_frame(
         pixmap.draw_pixmap(0, 0, bg_pixmap.as_ref(), &paint, xform, None);
     }
 
-    for layer in &theme.layers {
-        if let Layer::SensorValue { sensor_id, .. }
-        | Layer::RingGauge { sensor_id, .. }
-        | Layer::BarGauge { sensor_id, .. } = layer
-        {
-            if sensor_id.starts_with("ai.") && sensors.get(sensor_id).is_none() {
-                continue;
+    let layers: Vec<_> = theme
+        .layers
+        .iter()
+        .filter(|layer| layer_is_visible(layer, sensors))
+        .map(|layer| fit_layer(layer, sensors, target_width as f32, target_height as f32))
+        .collect();
+    let backdrops = group_backdrops(&layers, sensors, target_height as f32);
+    for (layer, backdrop) in layers.iter().zip(&backdrops) {
+        draw_layer_content(&mut pixmap, layer, sensors, |pixmap| {
+            if let Some((path, color)) = backdrop {
+                fill_backdrop_path(pixmap, path, *color);
             }
-        }
-        let fitted = fit_layer(layer, sensors, target_width as f32, target_height as f32);
-        draw_layer(&mut pixmap, &fitted, sensors);
+        });
     }
 
     let brightness_scale = (theme.brightness.min(100) as f32) / 100.0;
@@ -190,15 +192,11 @@ pub fn measure_layers(
     let Some(mut mask) = Pixmap::new(width, height) else {
         return boxes;
     };
-    for layer in &theme.layers {
-        if let Layer::SensorValue { sensor_id, .. }
-        | Layer::RingGauge { sensor_id, .. }
-        | Layer::BarGauge { sensor_id, .. } = layer
-        {
-            if sensor_id.starts_with("ai.") && sensors.get(sensor_id).is_none() {
-                continue;
-            }
-        }
+    for layer in theme
+        .layers
+        .iter()
+        .filter(|layer| layer_is_visible(layer, sensors))
+    {
         let fitted = fit_layer(layer, sensors, width as f32, height as f32);
         mask.data_mut().fill(0);
         draw_layer(&mut mask, &fitted, sensors);
@@ -603,7 +601,59 @@ fn ring_progress_color<'a>(sensors: &SensorSnapshot, sensor_id: &str, normal: &'
     }
 }
 
-fn draw_widget_backdrop(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
+fn layer_is_visible(layer: &Layer, sensors: &SensorSnapshot) -> bool {
+    match layer {
+        Layer::SensorValue { sensor_id, .. }
+        | Layer::RingGauge { sensor_id, .. }
+        | Layer::BarGauge { sensor_id, .. } => {
+            !sensor_id.starts_with("ai.") || sensors.get(sensor_id).is_some()
+        }
+        Layer::Text { .. } => true,
+    }
+}
+
+struct Backdrop {
+    rect: Rect,
+    radius: f32,
+    color: Color,
+}
+
+impl Backdrop {
+    fn path(&self) -> Option<tiny_skia::Path> {
+        rounded_rect_path(
+            self.rect.x(),
+            self.rect.y(),
+            self.rect.width(),
+            self.rect.height(),
+            self.radius,
+        )
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        if self.rect.right() <= other.rect.left()
+            || other.rect.right() <= self.rect.left()
+            || self.rect.bottom() <= other.rect.top()
+            || other.rect.bottom() <= self.rect.top()
+        {
+            return false;
+        }
+        // A rounded rectangle is its inset rectangle expanded by a circle.
+        let inset = self.radius + other.radius;
+        let dx = (self.rect.left() - other.rect.right() + inset)
+            .max(other.rect.left() - self.rect.right() + inset)
+            .max(0.0);
+        let dy = (self.rect.top() - other.rect.bottom() + inset)
+            .max(other.rect.top() - self.rect.bottom() + inset)
+            .max(0.0);
+        dx * dx + dy * dy < inset * inset
+    }
+}
+
+fn widget_backdrop(
+    layer: &Layer,
+    sensors: &SensorSnapshot,
+    display_height: f32,
+) -> Option<Backdrop> {
     let (x, y, color, opacity) = match layer {
         Layer::SensorValue {
             x,
@@ -642,27 +692,94 @@ fn draw_widget_backdrop(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnap
             backdrop_color.as_deref().unwrap_or("#0D0F14"),
             backdrop_opacity.unwrap_or(65).min(100),
         ),
-        _ => return,
+        _ => return None,
     };
     if opacity == 0 {
-        return;
+        return None;
     }
-    let (left, top, width, height) = layer_bounds(layer, sensors, pixmap.height() as f32);
+    let (left, top, width, height) = layer_bounds(layer, sensors, display_height);
+    let rect = Rect::from_xywh(x + left, y + top, width, height)?;
+    let radius = (height * 0.22)
+        .clamp(7.0, 19.0)
+        .min(width * 0.5)
+        .min(height * 0.5);
     let [r, g, b, _] = parse_hex_color(color);
-    let alpha = (u16::from(opacity) * 255 + 50) / 100;
-    let color = format!("#{r:02X}{g:02X}{b:02X}{alpha:02X}");
-    fill_rounded_rect(
-        pixmap,
-        x + left,
-        y + top,
-        width,
-        height,
-        (height * 0.22).clamp(7.0, 19.0),
-        &color,
-    );
+    let alpha = ((u16::from(opacity) * 255 + 50) / 100) as u8;
+    Some(Backdrop {
+        rect,
+        radius,
+        color: Color::from_rgba8(r, g, b, alpha),
+    })
+}
+
+fn fill_backdrop_path(pixmap: &mut Pixmap, path: &tiny_skia::Path, color: Color) {
+    let mut paint = Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+}
+
+/// Merge each connected set into one filled path. All contours wind in the same
+/// direction, so overlap uses a single pass rather than accumulating opacity.
+fn group_backdrops(
+    layers: &[Layer],
+    sensors: &SensorSnapshot,
+    height: f32,
+) -> Vec<Option<(tiny_skia::Path, Color)>> {
+    let plates: Vec<_> = layers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, layer)| widget_backdrop(layer, sensors, height).map(|p| (index, p)))
+        .collect();
+    let mut groups = vec![None; layers.len()];
+    let mut visited = vec![false; plates.len()];
+    for start in 0..plates.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut pending = vec![start];
+        let mut top = start;
+        let mut path = PathBuilder::new();
+        while let Some(current) = pending.pop() {
+            top = top.max(current);
+            if let Some(contour) = plates[current].1.path() {
+                path.push_path(&contour);
+            }
+            for (next, (_, candidate)) in plates.iter().enumerate() {
+                if !visited[next] && plates[current].1.overlaps(candidate) {
+                    visited[next] = true;
+                    pending.push(next);
+                }
+            }
+        }
+        if let Some(path) = path.finish() {
+            groups[plates[start].0] = Some((path, plates[top].1.color));
+        }
+    }
+    groups
+}
+
+fn draw_widget_backdrop(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
+    if let Some(plate) = widget_backdrop(layer, sensors, pixmap.height() as f32) {
+        if let Some(path) = plate.path() {
+            fill_backdrop_path(pixmap, &path, plate.color);
+        }
+    }
 }
 
 fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
+    draw_layer_content(pixmap, layer, sensors, |pixmap| {
+        draw_widget_backdrop(pixmap, layer, sensors)
+    });
+}
+
+fn draw_layer_content(
+    pixmap: &mut Pixmap,
+    layer: &Layer,
+    sensors: &SensorSnapshot,
+    draw_backdrop: impl Fn(&mut Pixmap),
+) {
     match layer {
         Layer::RingGauge {
             sensor_id,
@@ -691,7 +808,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                 draw_liquid_glass_disc(pixmap, *x, *y, r_pad);
             }
 
-            draw_widget_backdrop(pixmap, layer, sensors);
+            draw_backdrop(pixmap);
 
             let (start_deg, sweep_deg) = match style {
                 GaugeStyle::Circle => (-90.0f32, 360.0f32),
@@ -793,7 +910,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                 );
             }
 
-            draw_widget_backdrop(pixmap, layer, sensors);
+            draw_backdrop(pixmap);
             fill_rounded_rect(pixmap, *x, *y, *width, *height, *height * 0.5, track_color);
             if pct > 0.005 {
                 fill_rounded_rect(
@@ -895,7 +1012,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                 if *glass {
                     draw_liquid_glass_disc(pixmap, *x, cy, radius + stroke);
                 }
-                draw_widget_backdrop(pixmap, layer, sensors);
+                draw_backdrop(pixmap);
                 if let Some(weekly_id) = sensor_id
                     .strip_suffix("short")
                     .filter(|_| *paired_quota)
@@ -993,7 +1110,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     if *glass {
                         draw_liquid_glass_disc(pixmap, *x, center_y, r + stroke);
                     }
-                    draw_widget_backdrop(pixmap, layer, sensors);
+                    draw_backdrop(pixmap);
                     draw_quota_arc(
                         pixmap, *x, center_y, r, stroke, -90.0, 360.0, fraction, color,
                     );
@@ -1011,7 +1128,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     if *glass {
                         draw_liquid_glass_card(pixmap, left, top, w, h, 18.0);
                     }
-                    draw_widget_backdrop(pixmap, layer, sensors);
+                    draw_backdrop(pixmap);
                     if bar {
                         let y_bar = top + h - stroke - 10.0;
                         let width = w - 24.0;
@@ -1038,7 +1155,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     }
                 }
                 QuotaShape::Text => {
-                    draw_widget_backdrop(pixmap, layer, sensors);
+                    draw_backdrop(pixmap);
                 }
                 QuotaShape::Horseshoe => {}
             }
@@ -1115,7 +1232,7 @@ fn draw_layer(pixmap: &mut Pixmap, layer: &Layer, sensors: &SensorSnapshot) {
                     16.0,
                 );
             }
-            draw_widget_backdrop(pixmap, layer, sensors);
+            draw_backdrop(pixmap);
             draw_text_centered(
                 pixmap,
                 content,
@@ -1820,6 +1937,44 @@ mod tests {
         let mut pixels = Pixmap::new(280, 240).unwrap();
         draw_widget_backdrop(&mut pixels, &layer, &sensors);
         assert!(pixels.pixels().iter().all(|pixel| pixel.alpha() == 0));
+    }
+
+    #[test]
+    fn intersecting_backdrops_share_one_fill_and_the_top_layers_color() {
+        let sensors = SensorSnapshot::default();
+        let layers: Vec<Layer> = [(60, "#FF0000", 65), (90, "#00FF00", 65), (120, "#0000FF", 40), (210, "#FF0000", 65)]
+            .into_iter().map(|(x, color, opacity)| serde_json::from_value(serde_json::json!({
+                "kind":"text","id":format!("text-{x}"),"content":"X","x":x,"y":60,"font_size":18,
+                "color":"#FFFFFF","backdrop":true,"backdrop_color":color,"backdrop_opacity":opacity,"glass":false
+            })).unwrap()).collect();
+        let groups = group_backdrops(&layers, &sensors, 120.0);
+        assert!(
+            groups[0].is_some()
+                && groups[1].is_none()
+                && groups[2].is_none()
+                && groups[3].is_some()
+        );
+        let mut pixels = Pixmap::new(280, 120).unwrap();
+        for (path, color) in groups.iter().flatten() {
+            fill_backdrop_path(&mut pixels, path, *color);
+        }
+        for x in [60, 75, 90, 105, 120] {
+            let px = pixels.pixel(x, 60).unwrap();
+            assert_eq!(
+                (px.red(), px.green(), px.blue(), px.alpha()),
+                (0, 0, 102, 102)
+            );
+        }
+        assert_eq!(pixels.pixel(170, 60).unwrap().alpha(), 0);
+        assert_eq!(pixels.pixel(210, 60).unwrap().red(), 166);
+
+        let plate = |x, y| Backdrop {
+            rect: Rect::from_xywh(x, y, 40.0, 40.0).unwrap(),
+            radius: 15.0,
+            color: Color::WHITE,
+        };
+        assert!(!plate(0.0, 0.0).overlaps(&plate(38.0, 38.0)));
+        assert!(plate(0.0, 0.0).overlaps(&plate(31.0, 31.0)));
     }
 
     #[test]

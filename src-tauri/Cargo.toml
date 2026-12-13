@@ -1,6 +1,6 @@
 [package]
 name = "cooler-lcd-studio"
-version = "0.1.3"
+version = "0.1.4"
 description = "Windows editor and controller for Thermalright Vision cooler LCD screens"
 license = "GPL-3.0-only"
 edition = "2021"

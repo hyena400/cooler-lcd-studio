@@ -1,0 +1,293 @@
+//! GitHub Releases auto-updater for `hyena400/cooler-lcd-studio`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+
+pub const GITHUB_OWNER: &str = "hyena400";
+pub const GITHUB_REPO: &str = "cooler-lcd-studio";
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Parses a semver tag like `v0.1.5` or `0.1.5` into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_semver(latest), parse_semver(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+fn is_allowed_download_url(url: &str) -> bool {
+    url.starts_with(&format!(
+        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/"
+    )) || url.starts_with("https://objects.githubusercontent.com/")
+}
+
+#[derive(Deserialize)]
+struct RawCheckResult {
+    latest_version: Option<String>,
+    release_url: Option<String>,
+    download_url: Option<String>,
+    asset_name: Option<String>,
+    notes: Option<String>,
+}
+
+/// Checks GitHub Releases (falling back to tags if no formal Release exists yet).
+#[cfg(windows)]
+pub fn check_for_updates() -> AppResult<UpdateInfo> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$headers = @{{ 'User-Agent' = 'Cooler-LCD-Studio/{CURRENT_VERSION}'; 'Accept' = 'application/vnd.github+json' }}
+$repoUrl = 'https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}'
+try {{
+    $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest' -Headers $headers -TimeoutSec 10
+    $asset = $rel.assets | Where-Object {{ $_.name -match '\.exe$' -and $_.name -notmatch 'setup|installer' }} | Select-Object -First 1
+    if (-not $asset) {{
+        $asset = $rel.assets | Where-Object {{ $_.name -match '\.(exe|msi)$' }} | Select-Object -First 1
+    }}
+    $out = [ordered]@{{
+        latest_version = [string]$rel.tag_name
+        release_url    = [string]$rel.html_url
+        download_url   = if ($asset) {{ [string]$asset.browser_download_url }} else {{ $null }}
+        asset_name     = if ($asset) {{ [string]$asset.name }} else {{ $null }}
+        notes          = if ($rel.body) {{ ([string]$rel.body).Substring(0, [Math]::Min(600, ([string]$rel.body).Length)) }} else {{ $null }}
+    }}
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $out | ConvertTo-Json -Compress
+    exit 0
+}} catch {{
+    # Fallback to git tags if no formal GitHub Release has been published yet
+    $tags = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/tags?per_page=10' -Headers $headers -TimeoutSec 10
+    $latest = ($tags | Select-Object -First 1).name
+    $out = [ordered]@{{
+        latest_version = if ($latest) {{ [string]$latest }} else {{ 'v{CURRENT_VERSION}' }}
+        release_url    = "$repoUrl/releases"
+        download_url   = $null
+        asset_name     = $null
+        notes          = $null
+    }}
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $out | ConvertTo-Json -Compress
+}}
+"#
+    );
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(AppError::Io)?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Theme(format!(
+            "Не удалось проверить обновления на GitHub: {}",
+            stderr.trim()
+        )));
+    }
+
+    let raw_text = String::from_utf8_lossy(&output.stdout);
+    let parsed: RawCheckResult = serde_json::from_str(raw_text.trim().trim_start_matches('\u{feff}'))
+        .map_err(|err| AppError::Theme(format!("Ошибка разбора ответа GitHub: {err}")))?;
+
+    let latest_version = parsed
+        .latest_version
+        .unwrap_or_else(|| format!("v{CURRENT_VERSION}"));
+    let update_available = is_newer_version(&latest_version, CURRENT_VERSION);
+    let download_url = parsed
+        .download_url
+        .filter(|url| is_allowed_download_url(url));
+
+    Ok(UpdateInfo {
+        current_version: format!("v{CURRENT_VERSION}"),
+        latest_version,
+        update_available,
+        release_url: parsed
+            .release_url
+            .unwrap_or_else(|| format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases")),
+        download_url,
+        asset_name: parsed.asset_name,
+        notes: parsed.notes,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn check_for_updates() -> AppResult<UpdateInfo> {
+    Ok(UpdateInfo {
+        current_version: format!("v{CURRENT_VERSION}"),
+        latest_version: format!("v{CURRENT_VERSION}"),
+        update_available: false,
+        release_url: format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases"),
+        download_url: None,
+        asset_name: None,
+        notes: None,
+    })
+}
+
+/// Downloads the release asset and schedules atomic self-replacement + relaunch.
+#[cfg(windows)]
+pub fn download_and_schedule_install(download_url: &str, asset_name: Option<&str>) -> AppResult<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if !is_allowed_download_url(download_url) {
+        return Err(AppError::Theme(
+            "Загрузка обновлений разрешена только из официального репозитория GitHub".into(),
+        ));
+    }
+
+    let is_msi = asset_name
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".msi"))
+        || download_url.to_ascii_lowercase().ends_with(".msi");
+    let is_installer = is_msi
+        || asset_name.is_some_and(|n| {
+            let low = n.to_ascii_lowercase();
+            low.contains("setup") || low.contains("installer")
+        });
+
+    let ext = if is_msi { "msi" } else { "exe" };
+    let staged_path: PathBuf = std::env::temp_dir().join(format!(
+        "cooler-lcd-studio-update-{}.{ext}",
+        std::process::id()
+    ));
+
+    let dl_script = r#"
+$ErrorActionPreference = 'Stop'
+$headers = @{ 'User-Agent' = 'Cooler-LCD-Studio-Updater' }
+Invoke-WebRequest -Uri $env:UPD_URL -OutFile $env:UPD_OUT -Headers $headers -UseBasicParsing -TimeoutSec 120
+"#;
+    let dl = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", dl_script])
+        .env("UPD_URL", download_url)
+        .env("UPD_OUT", &staged_path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(AppError::Io)?;
+
+    if !dl.status.success() {
+        let _ = std::fs::remove_file(&staged_path);
+        return Err(AppError::Theme(format!(
+            "Не удалось скачать обновление: {}",
+            String::from_utf8_lossy(&dl.stderr).trim()
+        )));
+    }
+
+    let bytes = std::fs::read(&staged_path)?;
+    if bytes.len() < 100_000 || (!is_msi && !bytes.starts_with(b"MZ")) {
+        let _ = std::fs::remove_file(&staged_path);
+        return Err(AppError::Theme(
+            "Скачанный файл обновления повреждён или не является исполняемым файлом Windows".into(),
+        ));
+    }
+
+    if is_installer {
+        if is_msi {
+            Command::new("msiexec.exe")
+                .args(["/i", &staged_path.to_string_lossy()])
+                .spawn()
+                .map_err(AppError::Io)?;
+        } else {
+            Command::new(&staged_path).spawn().map_err(AppError::Io)?;
+        }
+        return Ok(());
+    }
+
+    let current_exe = std::env::current_exe()?;
+    let pid = std::process::id();
+    let apply_script = r#"
+$pidToWait = [int]$env:UPD_PID
+$src = $env:UPD_SRC
+$dst = $env:UPD_DST
+$bak = "$dst.bak"
+for ($i = 0; $i -lt 50; $i++) {
+    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 200
+}
+try {
+    if (Test-Path $bak) { Remove-Item $bak -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $dst) { Move-Item $dst $bak -Force }
+    Move-Item $src $dst -Force
+    Remove-Item $bak -Force -ErrorAction SilentlyContinue
+} catch {
+    if ((Test-Path $bak) -and -not (Test-Path $dst)) {
+        Move-Item $bak $dst -Force -ErrorAction SilentlyContinue
+    }
+}
+if (Test-Path $dst) {
+    Start-Process -FilePath $dst
+}
+"#;
+
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", apply_script])
+        .env("UPD_PID", pid.to_string())
+        .env("UPD_SRC", &staged_path)
+        .env("UPD_DST", &current_exe)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(AppError::Io)?;
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn download_and_schedule_install(
+    _download_url: &str,
+    _asset_name: Option<&str>,
+) -> AppResult<()> {
+    Err(AppError::Theme(
+        "Автообновление поддерживается только на Windows".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_semver_tags_correctly() {
+        assert_eq!(parse_semver("v0.1.5"), Some((0, 1, 5)));
+        assert_eq!(parse_semver("0.2.0-beta.1"), Some((0, 2, 0)));
+        assert!(is_newer_version("v0.1.5", "0.1.4"));
+        assert!(is_newer_version("v1.0.0", "0.9.9"));
+        assert!(!is_newer_version("v0.1.4", "0.1.4"));
+        assert!(!is_newer_version("v0.1.3", "0.1.4"));
+    }
+
+    #[test]
+    fn restricts_download_urls_to_official_repo() {
+        assert!(is_allowed_download_url(
+            "https://github.com/hyena400/cooler-lcd-studio/releases/download/v0.1.5/Cooler.LCD.Studio.exe"
+        ));
+        assert!(!is_allowed_download_url("https://evil.example.com/app.exe"));
+    }
+}

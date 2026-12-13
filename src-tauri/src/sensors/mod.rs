@@ -1,3 +1,4 @@
+pub mod music;
 pub mod pawnio;
 
 use std::collections::HashMap;
@@ -11,10 +12,14 @@ use sysinfo::{Components, Disks, ProcessesToUpdate, System};
 
 use crate::sensors::pawnio::PawnIoAmdTemp;
 
+pub(crate) const CLOCK_SENSOR_ID: &str = "system.time";
+
 #[derive(Debug, Clone, Deserialize)]
 struct QuotaSyncStatus {
     error: Option<String>,
+    #[serde(default)]
     checked_at: u64,
+    last_attempt_at: Option<u64>,
     #[serde(flatten)]
     availability: HashMap<String, serde_json::Value>,
 }
@@ -68,6 +73,8 @@ pub struct SensorSnapshot {
     pub readings: Vec<SensorReading>,
     #[serde(default)]
     pub running_providers: Vec<String>,
+    #[serde(default)]
+    pub music: Option<music::Playback>,
     pub quota_from_file: bool,
     pub quota_error: Option<String>,
 }
@@ -86,6 +93,24 @@ impl SensorSnapshot {
             .iter()
             .map(|r| (r.id.clone(), r.value))
             .collect()
+    }
+}
+
+/// Controls which expensive OS/external sensor queries are needed for the current tick.
+#[derive(Debug, Clone, Copy)]
+pub struct SensorDemand {
+    pub need_gpu: bool,
+    pub need_ai: bool,
+    pub need_disk: bool,
+}
+
+impl SensorDemand {
+    pub const fn all() -> Self {
+        Self {
+            need_gpu: true,
+            need_ai: true,
+            need_disk: true,
+        }
     }
 }
 
@@ -152,11 +177,19 @@ impl SensorCollector {
     }
 
     pub fn sample(&mut self) -> SensorSnapshot {
+        self.sample_with_demand(SensorDemand::all())
+    }
+
+    pub fn sample_with_demand(&mut self, demand: SensorDemand) -> SensorSnapshot {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        if demand.need_ai {
+            self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        }
         self.components.refresh(true);
-        self.disks.refresh(true);
+        if demand.need_disk {
+            self.disks.refresh(true);
+        }
 
         let mut readings = Vec::new();
 
@@ -252,8 +285,12 @@ impl SensorCollector {
             display_text: None,
         });
 
-        // NVIDIA GPU metrics via nvidia-smi (zero-privilege, fast query if NVIDIA driver is present)
-        let (gpu_temp, gpu_load, gpu_mem_pct) = query_nvidia_smi().unwrap_or((0.0, 0.0, 0.0));
+        // NVIDIA GPU metrics via nvidia-smi (skip spawning when no GPU layer is active and editor is closed)
+        let (gpu_temp, gpu_load, gpu_mem_pct) = if demand.need_gpu {
+            query_nvidia_smi().unwrap_or((0.0, 0.0, 0.0))
+        } else {
+            (0.0, 0.0, 0.0)
+        };
         readings.push(SensorReading {
             id: "gpu.temp".into(),
             name: "GPU Temp".into(),
@@ -280,20 +317,29 @@ impl SensorCollector {
         });
 
         // Primary disk usage
-        if let Some(disk) = self.disks.first() {
-            let total = disk.total_space().max(1) as f64;
-            let used = total - (disk.available_space() as f64);
-            readings.push(SensorReading {
-                id: "disk.usage".into(),
-                name: "Disk Usage".into(),
-                category: SensorCategory::Storage,
-                value: ((used / total) * 100.0) as f32,
-                unit: "%".into(),
-                display_text: None,
-            });
+        if demand.need_disk {
+            if let Some(disk) = self.disks.first() {
+                let total = disk.total_space().max(1) as f64;
+                let used = total - (disk.available_space() as f64);
+                readings.push(SensorReading {
+                    id: "disk.usage".into(),
+                    name: "Disk Usage".into(),
+                    category: SensorCategory::Storage,
+                    value: ((used / total) * 100.0) as f32,
+                    unit: "%".into(),
+                    display_text: None,
+                });
+            }
         }
 
-        let running_providers = active_providers(&self.sys);
+        #[cfg(windows)]
+        readings.push(local_clock_reading());
+
+        let running_providers = if demand.need_ai {
+            active_providers(&self.sys)
+        } else {
+            Vec::new()
+        };
         if !running_providers.is_empty() {
             self.refresh_external_quota();
             let now = SystemTime::now()
@@ -310,9 +356,33 @@ impl SensorCollector {
         SensorSnapshot {
             readings,
             running_providers,
+            music: None,
             quota_from_file: self.cached_external_quota.is_some(),
             quota_error: self.quota_error.clone(),
         }
+    }
+}
+
+#[cfg(windows)]
+fn local_clock_reading() -> SensorReading {
+    let mut time = std::mem::MaybeUninit::uninit();
+    // GetLocalTime always writes the local Windows clock to its output.
+    let time = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(time.as_mut_ptr());
+        time.assume_init()
+    };
+    SensorReading {
+        id: CLOCK_SENSOR_ID.into(),
+        name: "Время".into(),
+        category: SensorCategory::System,
+        value: (u32::from(time.wHour) * 3600
+            + u32::from(time.wMinute) * 60
+            + u32::from(time.wSecond)) as f32,
+        unit: String::new(),
+        display_text: Some(format!(
+            "{:02}:{:02}:{:02}",
+            time.wHour, time.wMinute, time.wSecond
+        )),
     }
 }
 
@@ -576,13 +646,31 @@ fn append_quota_readings(
     now: u64,
     readings: &mut Vec<SensorReading>,
 ) {
+    const QUOTA_MAX_AGE: u64 = 15 * 60;
+    const QUOTA_RETRY_GRACE: u64 = 60;
+
     for provider in providers {
-        let fresh = source
-            .and_then(|source| source.sync_status.get(provider))
-            .filter(|status| now.saturating_sub(status.checked_at) <= 15 * 60);
-        let message = match fresh.and_then(|status| status.error.as_deref()) {
+        let status = source.and_then(|source| source.sync_status.get(provider));
+        let fresh = status.filter(|status| {
+            let max_age = if status.error.is_some() {
+                QUOTA_RETRY_GRACE
+            } else {
+                QUOTA_MAX_AGE
+            };
+            status.checked_at > 0 && now.saturating_sub(status.checked_at) <= max_age
+        });
+        let error = status
+            .filter(|status| {
+                now.saturating_sub(status.last_attempt_at.unwrap_or(status.checked_at))
+                    <= QUOTA_MAX_AGE
+            })
+            .and_then(|status| status.error.as_deref());
+        let message = match error {
             Some(error) if error.contains("Bad Gateway") => "Ошибка 502",
             Some(error) if error.contains("location") => "Регион",
+            Some("Claude Code usage cache is missing or stale" | "Claude account changed") => {
+                "Ожидание"
+            }
             Some(_) => "Ошибка API",
             None => "Ожидание",
         };
@@ -620,23 +708,25 @@ fn append_quota_readings(
             } else {
                 format!("{prefix}pct")
             };
-            let percent = source
-                .zip(fresh)
-                .filter(|(_, sync)| sync.has(period))
-                .and_then(|(file, _)| file.values.get(&format!("{provider}_{percent_key}")))
-                .and_then(serde_json::Value::as_f64)
-                .filter(|value| (0.0..=100.0).contains(value))
-                .map(|value| value as f32);
-            let timer = source
-                .zip(fresh)
+            let source = source.zip(fresh);
+            let reset_at = source
                 .filter(|(_, sync)| sync.has(&format!("{period}_timer")))
                 .and_then(|(file, _)| {
                     file.values
                         .get(&format!("{provider}_{prefix}reset_at_unix"))
                 })
                 .and_then(serde_json::Value::as_u64)
-                .filter(|reset| *reset > 0)
-                .map(|reset| format_quota_timer(reset.saturating_sub(now)));
+                .filter(|reset| *reset > 0);
+            let percent = source
+                .filter(|(_, sync)| sync.has(period))
+                .filter(|_| reset_at.is_none_or(|reset| reset > now))
+                .and_then(|(file, _)| file.values.get(&format!("{provider}_{percent_key}")))
+                .and_then(serde_json::Value::as_f64)
+                .filter(|value| (0.0..=100.0).contains(value))
+                .map(|value| value as f32);
+            let timer = reset_at
+                .filter(|reset| *reset > now)
+                .map(|reset| format_quota_timer(reset - now));
             let summary = percent.map(|value| {
                 let text = match &timer {
                     Some((_, timer)) => format!("{value:.0}% · {timer}"),
@@ -681,7 +771,7 @@ mod tests {
                 "antigravity": {"checked_at":1000,"weekly":true,"claude_gpt_short":true}
             },
             "chatgpt_remaining_pct":17,
-            "chatgpt_reset_at_unix":900,
+            "chatgpt_reset_at_unix":1300,
             "chatgpt_monthly_pct":44,
             "antigravity_weekly_pct":42,
             "antigravity_claude_gpt_short_pct":100,
@@ -702,7 +792,7 @@ mod tests {
                 .unwrap()
                 .display_text
                 .as_deref(),
-            Some("17% · 00:00")
+            Some("17% · 00:05")
         );
         assert_eq!(
             snapshot
@@ -727,6 +817,42 @@ mod tests {
         assert!(readings.is_empty());
         append_quota_readings(Some(&ext), &["chatgpt".into()], 3000, &mut readings);
         assert!(readings.iter().all(|reading| reading.unit.is_empty()));
+    }
+
+    #[test]
+    fn quota_retries_keep_valid_values_for_a_bounded_time() {
+        let ext: ExternalAiQuotaFile = serde_json::from_value(serde_json::json!({
+            "_sync": {
+                "chatgpt": {
+                    "checked_at": 1000, "last_attempt_at": 1020, "error": "TimeoutError",
+                    "short": true, "short_timer": true, "weekly": true,
+                }
+            },
+            "chatgpt_remaining_pct": 17,
+            "chatgpt_reset_at_unix": 1040,
+            "chatgpt_weekly_pct": 42,
+        }))
+        .unwrap();
+        let sample = |now| {
+            let mut snapshot = SensorSnapshot::default();
+            append_quota_readings(Some(&ext), &["chatgpt".into()], now, &mut snapshot.readings);
+            snapshot
+        };
+        let retrying = sample(1020);
+        assert_eq!(retrying.get("ai.chatgpt.pct").unwrap().unit, "%");
+        assert_eq!(retrying.get("ai.chatgpt.reset").unwrap().unit, "m");
+        let reset_passed = sample(1040);
+        assert!(reset_passed.get("ai.chatgpt.pct").unwrap().unit.is_empty());
+        assert!(reset_passed
+            .get("ai.chatgpt.reset")
+            .unwrap()
+            .unit
+            .is_empty());
+        assert_eq!(reset_passed.value_of("ai.chatgpt.weekly_pct"), Some(42.0));
+        let grace_elapsed = sample(1061);
+        let weekly = grace_elapsed.get("ai.chatgpt.weekly_pct").unwrap();
+        assert!(weekly.unit.is_empty());
+        assert_eq!(weekly.display_text.as_deref(), Some("Ошибка API"));
     }
 
     #[test]

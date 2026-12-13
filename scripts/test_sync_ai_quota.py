@@ -52,6 +52,37 @@ class QuotaTests(unittest.TestCase):
             "short": (8, 1893456000), "claude_gpt_short": (100, None), "claude_gpt_weekly": (0, None)
         })
 
+    def test_failed_attempt_does_not_replace_or_refresh_last_good_values(self):
+        save = self.sync["save_results"]
+        with patch("time.time", return_value=1000):
+            save({"chatgpt": ({"short": (17, 2000), "weekly": (42, 3000)}, None),
+                  "antigravity": ({"short": (80, None)}, None)})
+        with patch("time.time", return_value=1005):
+            save({"chatgpt": ({}, "TimeoutError")})
+        data = json.loads(self.file.read_text())
+        self.assertEqual(data["chatgpt_remaining_pct"], 17)
+        self.assertEqual(data["chatgpt_reset_at_unix"], 2000)
+        self.assertEqual(data["_sync"]["chatgpt"], {
+            "checked_at": 1000, "last_attempt_at": 1005, "error": "TimeoutError",
+            "short": True, "short_timer": True, "weekly": True, "weekly_timer": True
+        })
+        self.assertEqual(data["_sync"]["antigravity"]["last_attempt_at"], 1000)
+        with patch("time.time", return_value=1006):
+            save({"chatgpt": ({"short": (16, 2000)}, None)})
+        data = json.loads(self.file.read_text())
+        self.assertEqual(data["chatgpt_remaining_pct"], 16)
+        self.assertEqual(data["_sync"]["chatgpt"], {
+            "checked_at": 1006, "last_attempt_at": 1006, "error": None,
+            "short": True, "short_timer": True
+        })
+
+    def test_invalid_quota_file_can_recover_on_next_attempt(self):
+        self.file.write_text("{", encoding="utf-8")
+        self.sync["save_results"]({"chatgpt": ({}, "TimeoutError")})
+        data = json.loads(self.file.read_text())
+        self.assertEqual(data["_sync"]["chatgpt"]["checked_at"], 0)
+        self.assertNotIn("chatgpt_remaining_pct", data)
+
 
 if __name__ == "__main__":
     unittest.main()

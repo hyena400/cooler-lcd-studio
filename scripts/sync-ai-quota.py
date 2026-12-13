@@ -37,12 +37,17 @@ class CodexSession:
         self.request_id = 0
 
     def close(self):
-        if self.process is not None:
-            self.process.kill()
-            self.process.wait()
-            self.process.stdin.close()
-            self.process.stdout.close()
-            self.process = None
+        process, self.process = self.process, None
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+            finally:
+                process.stdout.close()
 
     def read(self):
         requests = []
@@ -100,8 +105,43 @@ def read_limits(stdout, request_id):
     raise ValueError("Codex closed the connection")
 
 
+_cached_antigravity_hub = None
+
+
+def _query_antigravity_hub(port, csrf_token):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        connection.request(
+            "POST",
+            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            b"{}",
+            {
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "X-Codeium-Csrf-Token": csrf_token,
+            },
+        )
+        response = connection.getresponse()
+        if response.status == 200:
+            return parse_groups(json.loads(response.read(1024 * 1024))["response"]["groups"])
+    finally:
+        connection.close()
+    return {}
+
+
 def desktop_quotas():
     """Read the active desktop session's model groups over its loopback connection."""
+    global _cached_antigravity_hub
+    if _cached_antigravity_hub is not None:
+        port, csrf_token = _cached_antigravity_hub
+        try:
+            windows = _query_antigravity_hub(port, csrf_token)
+            if windows:
+                return windows
+        except (OSError, KeyError, TypeError, ValueError, http.client.HTTPException):
+            pass
+        _cached_antigravity_hub = None
+
     folder = Path.home() / ".gemini/antigravity/daemon"
     system = Path(os.environ["SystemRoot"]) / "System32"
     sockets = subprocess.run(
@@ -114,25 +154,23 @@ def desktop_quotas():
         if len(fields) == 5 and fields[2] == "0.0.0.0:0" and fields[4].isdigit():
             listeners.add((fields[1], int(fields[4])))
     # Older hub files survive application restarts. Match both the current PID and port.
-    for path in sorted(folder.glob("hub_*.json"), key=lambda item: item.stat().st_mtime, reverse=True):
+    hubs = []
+    for path in folder.glob("hub_*.json"):
+        try:
+            hubs.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    for _, path in sorted(hubs, reverse=True):
         try:
             hub = json.loads(path.read_text(encoding="utf-8-sig"))
             port = int(hub["httpPort"])
             if (f"127.0.0.1:{port}", int(hub["pid"])) not in listeners:
                 continue
-            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
-            try:
-                connection.request("POST",
-                    "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-                    b"{}", {"Content-Type": "application/json", "Connect-Protocol-Version": "1",
-                            "X-Codeium-Csrf-Token": hub["csrfToken"]})
-                response = connection.getresponse()
-                if response.status == 200:
-                    windows = parse_groups(json.loads(response.read(1024 * 1024))["response"]["groups"])
-                    if windows:
-                        return windows
-            finally:
-                connection.close()
+            csrf_token = hub["csrfToken"]
+            windows = _query_antigravity_hub(port, csrf_token)
+            if windows:
+                _cached_antigravity_hub = (port, csrf_token)
+                return windows
         except (OSError, KeyError, TypeError, ValueError, http.client.HTTPException):
             continue
     return {}
@@ -192,7 +230,8 @@ def fetch(provider):
             if not 0 <= value <= 100 or (reset is not None and (type(reset) is not int or reset < 0)):
                 raise ValueError("Provider returned invalid quota data")
         return windows, None if windows else "Provider returned no supported quota windows"
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, TimeoutError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError,
+            http.client.HTTPException, subprocess.SubprocessError) as error:
         return {}, str(error) if type(error) is ValueError and not isinstance(error, json.JSONDecodeError) else type(error).__name__
 
 
@@ -247,13 +286,23 @@ def save_results(results):
     file.parent.mkdir(parents=True, exist_ok=True)
     try:
         data = json.loads(file.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         data = {}
-    metadata = data.get("_sync", {})
+    if not isinstance(data, dict):
+        data = {}
+    metadata = data.get("_sync")
+    if not isinstance(metadata, dict):
+        metadata = {}
     now = int(time.time())
     for name, (windows, error) in results.items():
-        status = {"checked_at": now, "error": error, "short": False, "weekly": False,
-                  "short_timer": False, "weekly_timer": False}
+        status = metadata.get(name)
+        if error is None:
+            status = {"checked_at": now}
+        elif not isinstance(status, dict):
+            status = {"checked_at": 0}
+        if error == "Claude account changed":
+            status = {"checked_at": 0}
+        status.update(last_attempt_at=now, error=error)
         metadata[name] = status
         for period, (percent, reset) in windows.items():
             value_key = "remaining_pct" if period == "short" else f"{period}_pct"

@@ -59,6 +59,10 @@ pub enum QuotaShape {
 pub enum Layer {
     SensorValue {
         id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
         sensor_id: String,
         label: String,
         x: f32,
@@ -72,10 +76,16 @@ pub enum Layer {
         label_color: String,
         show_unit: bool,
         decimals: u8,
+        #[serde(default = "default_true")]
+        clock_show_seconds: bool,
         #[serde(default)]
         quota_shape: QuotaShape,
         #[serde(default = "default_true")]
         show_percent: bool,
+        #[serde(default = "default_true")]
+        show_weekly_percent: bool,
+        #[serde(default)]
+        weekly_percent_font_size: Option<f32>,
         #[serde(default = "default_true")]
         show_timer: bool,
         #[serde(default)]
@@ -97,11 +107,13 @@ pub enum Layer {
         backdrop_color: Option<String>,
         #[serde(default)]
         backdrop_opacity: Option<u8>,
-        #[serde(default)]
-        glass: bool,
     },
     Text {
         id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
         content: String,
         x: f32,
         y: f32,
@@ -116,11 +128,13 @@ pub enum Layer {
         backdrop_color: Option<String>,
         #[serde(default)]
         backdrop_opacity: Option<u8>,
-        #[serde(default)]
-        glass: bool,
     },
     RingGauge {
         id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
         sensor_id: String,
         #[serde(default)]
         label: String,
@@ -148,11 +162,35 @@ pub enum Layer {
         backdrop_color: Option<String>,
         #[serde(default)]
         backdrop_opacity: Option<u8>,
+    },
+    Music {
+        id: String,
         #[serde(default)]
-        glass: bool,
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
+        x: f32,
+        y: f32,
+        width: f32,
+        font_size: f32,
+        #[serde(default = "default_font_family")]
+        font_family: String,
+        #[serde(default = "default_font_weight")]
+        font_weight: u16,
+        color: String,
+        #[serde(default)]
+        backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
     },
     BarGauge {
         id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
         sensor_id: String,
         x: f32,
         y: f32,
@@ -168,18 +206,27 @@ pub enum Layer {
         backdrop_color: Option<String>,
         #[serde(default)]
         backdrop_opacity: Option<u8>,
-        #[serde(default)]
-        glass: bool,
     },
 }
 
 impl Layer {
+    pub fn rotation(&self) -> f32 {
+        match self {
+            Self::SensorValue { rotation, .. }
+            | Self::Text { rotation, .. }
+            | Self::RingGauge { rotation, .. }
+            | Self::BarGauge { rotation, .. }
+            | Self::Music { rotation, .. } => rotation.rem_euclid(360.0),
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::SensorValue { id, .. }
             | Self::Text { id, .. }
             | Self::RingGauge { id, .. }
-            | Self::BarGauge { id, .. } => id,
+            | Self::BarGauge { id, .. }
+            | Self::Music { id, .. } => id,
         }
     }
 }
@@ -245,6 +292,8 @@ impl Theme {
             layers: vec![
                 Layer::RingGauge {
                     id: "ring-cpu".into(),
+                    locked: false,
+                    rotation: 0.0,
                     sensor_id: "cpu.temp".into(),
                     show_percent: false,
                     label: String::new(),
@@ -263,10 +312,11 @@ impl Theme {
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
-                    glass: true,
                 },
                 Layer::SensorValue {
                     id: "val-cpu".into(),
+                    locked: false,
+                    rotation: 0.0,
                     sensor_id: "cpu.temp".into(),
                     label: "CPU".into(),
                     x: 165.0,
@@ -278,8 +328,11 @@ impl Theme {
                     label_color: "#B4BDD0".into(),
                     show_unit: true,
                     decimals: 0,
+                    clock_show_seconds: true,
                     quota_shape: QuotaShape::Card,
                     show_percent: true,
+                    show_weekly_percent: true,
+                    weekly_percent_font_size: None,
                     show_timer: true,
                     paired_quota: false,
                     concentric_quota: false,
@@ -291,10 +344,11 @@ impl Theme {
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
-                    glass: false,
                 },
                 Layer::RingGauge {
                     id: "ring-gpu".into(),
+                    locked: false,
+                    rotation: 0.0,
                     sensor_id: "gpu.temp".into(),
                     show_percent: false,
                     label: String::new(),
@@ -313,10 +367,11 @@ impl Theme {
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
-                    glass: true,
                 },
                 Layer::SensorValue {
                     id: "val-gpu".into(),
+                    locked: false,
+                    rotation: 0.0,
                     sensor_id: "gpu.temp".into(),
                     label: "GPU".into(),
                     x: 475.0,
@@ -328,8 +383,11 @@ impl Theme {
                     label_color: "#B4BDD0".into(),
                     show_unit: true,
                     decimals: 0,
+                    clock_show_seconds: true,
                     quota_shape: QuotaShape::Card,
                     show_percent: true,
+                    show_weekly_percent: true,
+                    weekly_percent_font_size: None,
                     show_timer: true,
                     paired_quota: false,
                     concentric_quota: false,
@@ -341,10 +399,11 @@ impl Theme {
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
-                    glass: false,
                 },
                 Layer::BarGauge {
                     id: "bar-ram".into(),
+                    locked: false,
+                    rotation: 0.0,
                     sensor_id: "ram.load".into(),
                     x: 120.0,
                     y: 410.0,
@@ -357,7 +416,6 @@ impl Theme {
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
-                    glass: true,
                 },
             ],
         }
@@ -372,6 +430,12 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     pub throttle_on_fullscreen: bool,
     pub autostart: bool,
+    #[serde(default)]
+    pub screen_off: bool,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -382,6 +446,9 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             throttle_on_fullscreen: true,
             autostart: false,
+            screen_off: false,
+            paused: false,
+            auto_check_updates: true,
         }
     }
 }

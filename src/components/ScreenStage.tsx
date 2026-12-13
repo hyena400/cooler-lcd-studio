@@ -1,5 +1,6 @@
 import { useLocale } from "../lib/i18n";
-import { getLayerBounds, getLayerContentBounds, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
+import { isTauriRuntime } from "../lib/ipc";
+import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
 import { useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   BACKGROUND_LAYER_ID,
+  CLOCK_SENSOR_ID,
   type DisplayStatus,
   type Layer,
   type LayerBoxes,
@@ -42,6 +44,7 @@ type DragSession =
       startClientX: number;
       startClientY: number;
       origin: Layer;
+      originBounds: ReturnType<typeof getLayerBounds>;
     }
   | {
       target: 'background';
@@ -59,19 +62,9 @@ function platesOverlap(a: BackdropPlate, b: BackdropPlate) {
   const horizontal = Math.min(a.left + a.width - b.left, b.left + b.width - a.left);
   const vertical = Math.min(a.top + a.height - b.top, b.top + b.height - a.top);
   if (horizontal <= 0 || vertical <= 0) return false;
+  if (a.layer.rotation || b.layer.rotation) return true;
   const inset = a.radius + b.radius;
   return Math.hypot(Math.max(0, inset - horizontal), Math.max(0, inset - vertical)) < inset;
-}
-
-function backdropContour({ left, top, width, height, radius: r }: BackdropPlate) {
-  const right = left + width;
-  const bottom = top + height;
-  const arc = 'A ' + r + ' ' + r + ' 0 0 1 ';
-  return [
-    'M', left + r, top, 'H', right - r, arc, right, top + r,
-    'V', bottom - r, arc, right - r, bottom, 'H', left + r,
-    arc, left, bottom - r, 'V', top + r, arc, left + r, top, 'Z',
-  ].join(' ');
 }
 
 function groupWidgetBackdrops(layers: Layer[]) {
@@ -84,13 +77,22 @@ function groupWidgetBackdrops(layers: Layer[]) {
   for (let start = 0; start < plates.length; start++) {
     if (visited.has(start)) continue;
     const pending = [start];
-    const contours: string[] = [];
+    const members: BackdropPlate[] = [];
+    const initial = plates[start];
+    let { left, top: upper } = initial;
+    let right = left + initial.width;
+    let lower = upper + initial.height;
     visited.add(start);
     let top = start;
     while (pending.length) {
       const current = pending.pop()!;
       top = Math.max(top, current);
-      contours.push(backdropContour(plates[current]));
+      const plate = plates[current];
+      members.push(plate);
+      left = Math.min(left, plate.left);
+      upper = Math.min(upper, plate.top);
+      right = Math.max(right, plate.left + plate.width);
+      lower = Math.max(lower, plate.top + plate.height);
       for (let next = 0; next < plates.length; next++) {
         if (!visited.has(next) && platesOverlap(plates[current], plates[next])) {
           visited.add(next);
@@ -99,7 +101,22 @@ function groupWidgetBackdrops(layers: Layer[]) {
       }
     }
     const { layer } = plates[top];
-    result.set(plates[start].layer.id, <path d={contours.join(' ')} fillRule="nonzero"
+    if (members.some(plate => plate.layer.rotation)) {
+      result.set(plates[start].layer.id, <g opacity={(layer.backdrop_opacity ?? 65) / 100}
+        fill={layer.backdrop_color ?? '#0D0F14'}>
+        {members.map(plate => {
+          const b = getUnrotatedLayerBounds(plate.layer);
+          const radius = Math.min(b.width / 2, b.height / 2, 19, Math.max(7, b.height * 0.22));
+          return <rect key={plate.layer.id} x={b.left} y={b.top} width={b.width} height={b.height}
+            rx={radius} transform={layerRotateTransform(plate.layer)} />;
+        })}
+      </g>);
+      continue;
+    }
+    const mergedWidth = right - left;
+    const mergedHeight = lower - upper;
+    const radius = Math.min(mergedWidth / 2, mergedHeight / 2, 19, Math.max(7, mergedHeight * 0.22));
+    result.set(plates[start].layer.id, <rect x={left} y={upper} width={mergedWidth} height={mergedHeight} rx={radius}
       fill={layer.backdrop_color ?? '#0D0F14'} fillOpacity={(layer.backdrop_opacity ?? 65) / 100} />);
   }
   return result;
@@ -126,8 +143,12 @@ export function ScreenStage({
     ...savedTheme,
     layers: savedTheme.layers.map(layer => fitLayer(layer, status.width, status.height)),
   };
-  const widgetBackdrops = previewBase64 ? null : groupWidgetBackdrops(theme.layers);
-  const boundsOf = (layer: Layer) => boxes[layer.id] ?? getLayerBounds(layer);
+  const isInactive = (layer: Layer) => layer.kind === 'music' ? !sensors.music
+    : 'sensor_id' in layer && layer.sensor_id.startsWith('ai.') &&
+      !sensors.readings.some(reading => reading.id === layer.sensor_id);
+  const widgetBackdrops = previewBase64 ? null : groupWidgetBackdrops(theme.layers.filter(layer => !isInactive(layer)));
+  const boundsOf = (layer: Layer) => (!isInactive(layer) && boxes[layer.id]) ||
+    getLayerBounds(fitLayer(layer, status.width, status.height));
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragSession | null>(null);
   const [liveBgDrag, setLiveBgDrag] = useState<{ dx: number; dy: number; scale: number } | null>(
@@ -160,24 +181,28 @@ export function ScreenStage({
   ) => {
     e.stopPropagation();
     e.preventDefault();
-    (e.currentTarget as Element).setPointerCapture(e.pointerId);
     onSelectLayer(layer.id);
+    if (layer.locked) return;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
     onDraggingLayer(true);
+    const box = !isInactive(layer) && boxes[layer.id];
     setDrag({
       target: 'layer',
       mode,
       layerId: layer.id,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origin: boxes[layer.id] ? { ...layer, x: boxes[layer.id].x, y: boxes[layer.id].y } : layer,
+      origin: box ? { ...layer, x: box.x, y: box.y } : fitLayer(layer, status.width, status.height),
+      originBounds: boundsOf(layer),
     });
   };
 
   const startBackgroundDrag = (e: React.PointerEvent, mode: 'move' | 'resize') => {
     e.stopPropagation();
     e.preventDefault();
-    (e.currentTarget as Element).setPointerCapture(e.pointerId);
     onSelectLayer(BACKGROUND_LAYER_ID);
+    if (theme.background.kind === 'solid') return;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
     setDrag({
       target: 'background',
       mode,
@@ -284,20 +309,30 @@ export function ScreenStage({
         }
       }
 
-      setGuideX(matchedX);
-      setGuideY(matchedY);
-
-      nextX = Math.max(0, Math.min(status.width, nextX));
-      nextY = Math.max(0, Math.min(status.height, nextY));
-
-      onUpdateLayer({ ...orig, x: nextX, y: nextY });
+      const bounds = drag.originBounds;
+      const { left, top } = clampBoundsToScreen({
+        ...bounds,
+        left: bounds.left + nextX - orig.x,
+        top: bounds.top + nextY - orig.y,
+      }, status.width, status.height);
+      const x = orig.x + left - bounds.left;
+      const y = orig.y + top - bounds.top;
+      setGuideX(Math.abs(x - nextX) < 0.01 ? matchedX : null);
+      setGuideY(Math.abs(y - nextY) < 0.01 ? matchedY : null);
+      onUpdateLayer({ ...orig, x, y });
       return;
     }
 
     // Resize mode for foreground layers
     const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
     switch (orig.kind) {
-      case 'sensor_value':
+      case 'sensor_value': {
+        const font_size = Math.round(Math.max(14, Math.min(140, orig.font_size + delta * 0.55)));
+        const quota_radius = orig.quota_radius == null ? orig.quota_radius
+          : Math.min(160, Math.max(24, orig.quota_radius * font_size / Math.max(orig.font_size, 1)));
+        onUpdateLayer({ ...orig, font_size, quota_radius });
+        break;
+      }
       case 'text': {
         const nextSize = Math.round(Math.max(14, Math.min(140, orig.font_size + delta * 0.55)));
         onUpdateLayer({ ...orig, font_size: nextSize });
@@ -306,6 +341,11 @@ export function ScreenStage({
       case 'ring_gauge': {
         const nextRadius = Math.round(Math.max(20, Math.min(240, orig.radius + delta * 0.65)));
         onUpdateLayer({ ...orig, radius: nextRadius });
+        break;
+      }
+      case 'music': {
+        const width = Math.round(Math.max(72, Math.min(status.width, orig.width + dx * 1.5)));
+        onUpdateLayer({ ...orig, width });
         break;
       }
       case 'bar_gauge': {
@@ -327,9 +367,10 @@ export function ScreenStage({
 
   const selectedLayer = theme.layers.find((l) => l.id === selectedLayerId) ?? null;
   const isBgSelected = selectedLayerId === BACKGROUND_LAYER_ID;
+  const canTransformBackground = isBgSelected && theme.background.kind !== 'solid';
 
   const handleWheelZoom = (e: React.WheelEvent) => {
-    if (!isBgSelected) return;
+    if (!canTransformBackground) return;
     e.preventDefault();
     const step = e.deltaY < 0 ? 0.08 : -0.08;
     const nextScale = Math.round(Math.max(0.2, Math.min(3.0, bgTransform.scale + step)) * 100) / 100;
@@ -337,6 +378,231 @@ export function ScreenStage({
       ...bgTransform,
       scale: nextScale,
     });
+  };
+
+  const renderDemoLayer = (layer: Layer) => {
+    if (layer.kind === 'music') {
+      const music = sensors.music;
+      if (!music) return null;
+      const { left, top, width, height } = getLayerContentBounds(layer);
+      const textX = left + height + 2;
+      const trackWidth = Math.max(1, width - height - 10);
+      const position = music.duration ? Math.min(music.position, music.duration) : music.position;
+      const progress = music.duration ? position / music.duration : 0;
+      const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+      return (
+        <g key={layer.id}>
+          <rect x={left + 6} y={top + 6} width={height - 12} height={height - 12} rx={6} fill="#35425A" />
+          <text x={left + height / 2} y={top + height * 0.62} fontSize={height * 0.52} textAnchor="middle" fill="#FFFFFF">♫</text>
+          <text x={textX} y={top + height * 0.3} fontSize={layer.font_size} fill={layer.color}>{music.title}</text>
+          {music.duration && (
+            <g fontSize={layer.font_size * 0.68} fill="#D1D8E5">
+              <text x={textX} y={top + height * 0.55}>{mmss(position)}</text>
+              <text x={textX + trackWidth} y={top + height * 0.55} textAnchor="end">{mmss(music.duration)}</text>
+            </g>
+          )}
+          <rect x={textX} y={top + height * 0.67} width={trackWidth} height={3} rx={1.5} fill="#FFFFFF40" />
+          <rect x={textX} y={top + height * 0.67} width={trackWidth * progress} height={3} rx={1.5} fill="#74E2BD" />
+        </g>
+      );
+    }
+    if (layer.kind === 'ring_gauge') {
+      const reading = sensors.readings.find((s) => s.id === layer.sensor_id);
+      const r = reading?.value ?? 50;
+      const alert = reading && reading.category !== 'ai'
+        && (reading.unit === '%' || reading.unit === '°C') && reading.value > 90;
+      const progressColor = alert ? '#FF4D58' : layer.color;
+      const caption = layer.label?.trim() || reading?.name;
+      const inner = layer.radius - layer.thickness / 2;
+      const size = ringFontSize(layer);
+      const pct = Math.min(
+        1,
+        Math.max(0, (r - layer.min_value) / Math.max(1, layer.max_value - layer.min_value)),
+      );
+      const sweep = layer.style === 'horseshoe' ? 100 * 250 / 360 : layer.style === 'semi' ? 50 : 100;
+      const start = layer.style === 'horseshoe' ? 145 : layer.style === 'semi' ? 180 : -90;
+      const transform = `rotate(${start} ${layer.x} ${layer.y})`;
+      return (
+        <g key={layer.id}>
+          <circle
+            cx={layer.x}
+            cy={layer.y}
+            r={layer.radius}
+            fill="none"
+            stroke={layer.track_color}
+            strokeWidth={layer.thickness}
+            strokeLinecap="round"
+            pathLength={100}
+            strokeDasharray={`${sweep} 100`}
+            transform={transform}
+          />
+          <circle
+            cx={layer.x}
+            cy={layer.y}
+            r={layer.radius}
+            fill="none"
+            stroke={progressColor}
+            strokeWidth={layer.thickness}
+            pathLength={100}
+            strokeDasharray={`${sweep * pct} 100`}
+            strokeLinecap="round"
+            transform={transform}
+          />
+          {layer.show_percent !== false && (
+            <>
+              {caption && <text x={layer.x} y={layer.y - size * 0.68} textAnchor="middle"
+                dominantBaseline="central" fill="#E4EBFA" fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 600}
+                fontSize={Math.min(24, Math.max(8, inner * 0.33), inner * 2.7 / caption.length)}>
+                {caption}
+              </text>}
+              <text x={layer.x} y={layer.y} textAnchor="middle" dominantBaseline="central"
+                fill={layer.color} fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 700} fontSize={size}>
+                {reading?.unit === '°C' ? reading.display_text ?? `${Math.round(r)}°C` : `${Math.round(pct * 100)}%`}
+              </text>
+            </>
+          )}
+        </g>
+      );
+    }
+    if (layer.kind === 'bar_gauge') {
+      const r = sensors.readings.find((s) => s.id === layer.sensor_id)?.value ?? 50;
+      const pct = Math.min(
+        1,
+        Math.max(0, (r - layer.min_value) / Math.max(1, layer.max_value - layer.min_value)),
+      );
+      return (
+        <g key={layer.id}>
+          <rect
+            x={layer.x}
+            y={layer.y}
+            width={layer.width}
+            height={layer.height}
+            rx={layer.height / 2}
+            fill={layer.track_color}
+          />
+          <rect
+            x={layer.x}
+            y={layer.y}
+            width={layer.width * pct}
+            height={layer.height}
+            rx={layer.height / 2}
+            fill={layer.color}
+          />
+        </g>
+      );
+    }
+    if (layer.kind === 'sensor_value') {
+      const r = sensors.readings.find((s) => s.id === layer.sensor_id);
+      if (layer.sensor_id === CLOCK_SENSOR_ID) {
+        const time = r?.display_text ?? '--';
+        const digits = layer.clock_show_seconds === false ? time.slice(0, 5) : time;
+        return (
+          <g textAnchor="middle" dominantBaseline="central">
+            <text x={layer.x} y={layer.y} fill={layer.color} fontSize={layer.font_size}
+              fontFamily="Consolas, monospace" fontWeight={layer.font_weight ?? 700}>
+              {digits.split(/(:)/).map((part, index) => (
+                <tspan key={index} className={part === ':' ? 'clock-colon' : undefined}>{part}</tspan>
+              ))}
+            </text>
+            {layer.label && <text x={layer.x} y={layer.y - layer.font_size * 0.62}
+              fill={layer.label_color} fontSize={Math.max(11, layer.font_size * 0.34)}>{layer.label}</text>}
+          </g>
+        );
+      }
+      const txt = r?.display_text ?? (r
+        ? `${r.value.toFixed(layer.decimals)}${layer.show_unit ? r.unit : ''}`
+        : '--');
+      const ai = layer.sensor_id.startsWith('ai.');
+      const shape = ai ? layer.quota_shape ?? 'card' : 'text';
+      const value = sensors.readings.find(s => s.id === layer.sensor_id.replace('reset', 'pct'))?.value ?? 0;
+      const fraction = Math.max(0, Math.min(1, value / 100));
+      const { left, top, width, height } = getLayerContentBounds(layer);
+      const radius = layer.quota_radius == null ? width * 0.45 : Math.max(24, Math.min(160, layer.quota_radius));
+      const dialFont = layer.quota_radius == null ? layer.font_size : Math.min(layer.font_size, radius / 1.75);
+      const dial = shape === 'ring' || shape === 'horseshoe';
+      const sweep = shape === 'horseshoe' ? 100 * 250 / 360 : 100;
+      if (shape === 'horseshoe') {
+        const weeklyId = layer.sensor_id.replace(/(?:short|\.pct|\.reset)$/, (m) =>
+          m === 'short' ? 'weekly' : '.weekly',
+        );
+        const weeklyReading =
+          weeklyId !== layer.sensor_id
+            ? sensors.readings.find(s => s.id === weeklyId && s.unit === '%')
+            : undefined;
+        const weekly = Math.max(0, Math.min(1, (weeklyReading?.value ?? 0) / 100));
+        const automaticStroke = Math.max(3, layer.font_size * 0.16);
+        const outerStroke = layer.quota_outer_stroke ?? automaticStroke;
+        const cy = layer.y + (!layer.paired_quota && layer.label ? 8 : 0);
+        const inner = weeklyHorseshoe(layer, radius, outerStroke);
+        const arcs = layer.paired_quota ? [[cy + inner.y, inner.radius, weekly, inner.stroke]] : [];
+        arcs.push([cy, radius, fraction, outerStroke]);
+        const captionSize = Math.max(layer.quota_radius == null ? 11 : 8, dialFont * 0.34);
+        const timer = txt.split(' · ')[1] ?? (layer.sensor_id.endsWith('reset') ? txt : undefined);
+        const showWeeklyPct = layer.show_weekly_percent !== false && weeklyReading != null;
+        const mainSize = dialFont * 0.9;
+        const weeklySize = Math.max(
+          8,
+          Math.min(64, layer.weekly_percent_font_size ?? Math.max(8, Math.min(28, dialFont * 0.52))),
+        );
+        const mainY = showWeeklyPct && layer.show_percent !== false ? cy - mainSize * 0.16 : cy;
+        const weeklyY = layer.show_percent !== false ? mainY + mainSize * 0.52 + weeklySize * 0.34 : cy;
+        const timerSize = dialFont * 0.52;
+        const timerY = showWeeklyPct
+          ? Math.max(cy + radius * 0.54, weeklyY + weeklySize * 0.55 + timerSize * 0.48)
+          : cy + radius * 0.44;
+        return (
+          <g key={layer.id} textAnchor="middle" dominantBaseline="central">
+            {arcs.map(([center, arcRadius, fill, stroke], index) => (
+              <g key={index} transform={`rotate(145 ${layer.x} ${center})`} strokeLinecap="round" fill="none">
+                <circle cx={layer.x} cy={center} r={arcRadius} stroke="#ffffff38" strokeWidth={stroke} pathLength={100} strokeDasharray={`${sweep} 100`} />
+                {fill > 0 && <circle cx={layer.x} cy={center} r={arcRadius} stroke={layer.color} strokeWidth={stroke} pathLength={100} strokeDasharray={`${fill * sweep} 100`} />}
+              </g>
+            ))}
+            <text x={layer.x} y={cy - radius * 0.48} fill={layer.label_color} fontSize={captionSize}>{layer.label}</text>
+            {layer.show_percent !== false && <text x={layer.x} y={mainY}
+              fill={layer.color} fontSize={mainSize} fontWeight={layer.font_weight ?? 600}>{Math.round(fraction * 100)}%</text>}
+            {showWeeklyPct && <text x={layer.x} y={weeklyY}
+              fill={layer.color} fontSize={weeklySize} fontWeight={600}>{Math.round(weekly * 100)}%</text>}
+            {layer.show_timer !== false && timer && <text x={layer.x} y={timerY}
+              fill={layer.label_color} fontSize={timerSize}>{timer}</text>}
+          </g>
+        );
+      }
+      const rotate = `rotate(-90 ${layer.x} ${layer.y+8})`;
+      return (
+        <g key={layer.id}>
+          {dial && <>
+            <circle cx={layer.x} cy={layer.y+8} r={radius} fill="none" stroke="#ffffff38" strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)} pathLength={100} strokeDasharray={`${sweep} 100`} transform={rotate} strokeLinecap="round" />
+            <circle cx={layer.x} cy={layer.y+8} r={radius} fill="none" stroke={layer.color} strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)}
+              pathLength={100} strokeDasharray={`${fraction * sweep} 100`} transform={rotate} strokeLinecap="round" />
+          </>}
+          {shape === 'bar' && <>
+            <rect x={left+12} y={top+height-13} width={width-24} height={5} rx={2} fill="#ffffff38" />
+            <rect x={left+12} y={top+height-13} width={(width-24)*fraction} height={5} rx={2} fill={layer.color} />
+          </>}
+          <text x={layer.x} y={layer.y} fill={layer.color} fontSize={dial ? dialFont : layer.font_size}
+            fontWeight={layer.font_weight ?? 600} textAnchor="middle" dominantBaseline="central">{dial ? (layer.show_percent === false ? '' : Math.round(fraction*100) + '%') : txt}</text>
+          {dial && layer.show_timer !== false && txt.includes(' · ') && <text x={layer.x} y={layer.y - layer.font_size * 0.75}
+            fill={layer.color} fontSize={dialFont * 0.52} textAnchor="middle">{txt.split(' · ')[1]}</text>}
+          <text x={layer.x} y={layer.y + layer.font_size * (ai ? 0.68 : -0.62)} fill={layer.label_color} textAnchor="middle"
+            fontSize={Math.max(11, layer.font_size*0.34)}>{layer.label}</text>
+        </g>
+      );
+    }
+    return (
+      <g key={layer.id}>
+        <text
+        x={layer.x}
+        y={layer.y}
+        fill={layer.color}
+        fontSize={layer.font_size}
+        textAnchor="middle"
+        dominantBaseline="central"
+      >
+        {layer.content}
+        </text>
+      </g>
+    );
   };
 
   return (
@@ -367,6 +633,21 @@ export function ScreenStage({
                   : undefined
               }
             />
+          ) : isTauriRuntime() ? (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: '#0d0f14',
+                color: 'var(--text-3)',
+                fontSize: 13,
+              }}
+            >
+              {t("Загрузка экрана…")}
+            </div>
           ) : (
             <svg
               viewBox={`0 0 ${status.width} ${status.height}`}
@@ -378,181 +659,17 @@ export function ScreenStage({
                   theme.background.kind === 'solid' ? theme.background.color : '#12151C',
               }}
             >
-              {theme.layers.map((layer) => {
-                if (layer.kind === 'ring_gauge') {
-                  const reading = sensors.readings.find((s) => s.id === layer.sensor_id);
-                  const r = reading?.value ?? 50;
-                  const alert = reading && reading.category !== 'ai'
-                    && (reading.unit === '%' || reading.unit === '°C') && reading.value > 90;
-                  const progressColor = alert ? '#FF4D58' : layer.color;
-                  const caption = layer.label?.trim() || reading?.name;
-                  const inner = layer.radius - layer.thickness / 2;
-                  const size = ringFontSize(layer);
-                  const pct = Math.min(
-                    1,
-                    Math.max(0, (r - layer.min_value) / Math.max(1, layer.max_value - layer.min_value)),
-                  );
-                  const sweep = layer.style === 'horseshoe' ? 100 * 250 / 360 : layer.style === 'semi' ? 50 : 100;
-                  const start = layer.style === 'horseshoe' ? 145 : layer.style === 'semi' ? 180 : -90;
-                  const transform = `rotate(${start} ${layer.x} ${layer.y})`;
-                  return (
-                    <g key={layer.id}>
-                      {widgetBackdrops?.get(layer.id)}
-                      <circle
-                        cx={layer.x}
-                        cy={layer.y}
-                        r={layer.radius}
-                        fill="none"
-                        stroke={layer.track_color}
-                        strokeWidth={layer.thickness}
-                        strokeLinecap="round"
-                        pathLength={100}
-                        strokeDasharray={`${sweep} 100`}
-                        transform={transform}
-                      />
-                      <circle
-                        cx={layer.x}
-                        cy={layer.y}
-                        r={layer.radius}
-                        fill="none"
-                        stroke={progressColor}
-                        strokeWidth={layer.thickness}
-                        pathLength={100}
-                        strokeDasharray={`${sweep * pct} 100`}
-                        strokeLinecap="round"
-                        transform={transform}
-                      />
-                      {layer.show_percent !== false && (
-                        <>
-                          {caption && <text x={layer.x} y={layer.y - size * 0.68} textAnchor="middle"
-                            dominantBaseline="central" fill="#E4EBFA" fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 600}
-                            fontSize={Math.min(24, Math.max(8, inner * 0.33), inner * 2.7 / caption.length)}>
-                            {caption}
-                          </text>}
-                          <text x={layer.x} y={layer.y} textAnchor="middle" dominantBaseline="central"
-                            fill={layer.color} fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 700} fontSize={size}>
-                            {reading?.unit === '°C' ? reading.display_text ?? `${Math.round(r)}°C` : `${Math.round(pct * 100)}%`}
-                          </text>
-                        </>
-                      )}
-                    </g>
-                  );
-                }
-                if (layer.kind === 'bar_gauge') {
-                  const r = sensors.readings.find((s) => s.id === layer.sensor_id)?.value ?? 50;
-                  const pct = Math.min(
-                    1,
-                    Math.max(0, (r - layer.min_value) / Math.max(1, layer.max_value - layer.min_value)),
-                  );
-                  return (
-                    <g key={layer.id}>
-                      {widgetBackdrops?.get(layer.id)}
-                      <rect
-                        x={layer.x}
-                        y={layer.y}
-                        width={layer.width}
-                        height={layer.height}
-                        rx={layer.height / 2}
-                        fill={layer.track_color}
-                      />
-                      <rect
-                        x={layer.x}
-                        y={layer.y}
-                        width={layer.width * pct}
-                        height={layer.height}
-                        rx={layer.height / 2}
-                        fill={layer.color}
-                      />
-                    </g>
-                  );
-                }
-                if (layer.kind === 'sensor_value') {
-                  const r = sensors.readings.find((s) => s.id === layer.sensor_id);
-                  const txt = r?.display_text ?? (r
-                    ? `${r.value.toFixed(layer.decimals)}${layer.show_unit ? r.unit : ''}`
-                    : '--');
-                  const ai = layer.sensor_id.startsWith('ai.');
-                  const shape = ai ? layer.quota_shape ?? 'card' : 'text';
-                  const value = sensors.readings.find(s => s.id === layer.sensor_id.replace('reset', 'pct'))?.value ?? 0;
-                  const fraction = Math.max(0, Math.min(1, value / 100));
-                  const { left, top, width, height } = getLayerContentBounds(layer);
-                  const radius = layer.quota_radius == null ? width * 0.45 : Math.max(24, Math.min(160, layer.quota_radius));
-                  const dialFont = layer.quota_radius == null ? layer.font_size : Math.min(layer.font_size, radius / 1.75);
-                  const dial = shape === 'ring' || shape === 'horseshoe';
-                  const sweep = shape === 'horseshoe' ? 100 * 250 / 360 : 100;
-                  if (shape === 'horseshoe') {
-                    const weeklyId = layer.sensor_id.replace(/short$/, 'weekly');
-                    const weeklyReading = sensors.readings.find(s => s.id === weeklyId && s.unit === '%');
-                    const weekly = Math.max(0, Math.min(1, (weeklyReading?.value ?? 0) / 100));
-                    const automaticStroke = Math.max(3, layer.font_size * 0.16);
-                    const outerStroke = layer.quota_outer_stroke ?? automaticStroke;
-                    const cy = layer.y + (!layer.paired_quota && layer.label ? 8 : 0);
-                    const inner = weeklyHorseshoe(layer, radius, outerStroke);
-                    const arcs = layer.paired_quota ? [[cy + inner.y, inner.radius, weekly, inner.stroke]] : [];
-                    arcs.push([cy, radius, fraction, outerStroke]);
-                    const captionSize = Math.max(layer.quota_radius == null ? 11 : 8, dialFont * 0.34);
-                    const timer = txt.split(' · ')[1] ?? (layer.sensor_id.endsWith('reset') ? txt : undefined);
-                    return (
-                      <g key={layer.id} textAnchor="middle" dominantBaseline="central">
-                        {widgetBackdrops?.get(layer.id)}
-                        {arcs.map(([center, arcRadius, fill, stroke], index) => (
-                          <g key={index} transform={`rotate(145 ${layer.x} ${center})`} strokeLinecap="round" fill="none">
-                            <circle cx={layer.x} cy={center} r={arcRadius} stroke="#ffffff38" strokeWidth={stroke} pathLength={100} strokeDasharray={`${sweep} 100`} />
-                            {fill > 0 && <circle cx={layer.x} cy={center} r={arcRadius} stroke={layer.color} strokeWidth={stroke} pathLength={100} strokeDasharray={`${fill * sweep} 100`} />}
-                          </g>
-                        ))}
-                        <text x={layer.x} y={cy - radius * 0.46} fill={layer.label_color} fontSize={captionSize}>{layer.label}</text>
-                        {layer.show_percent !== false && <text x={layer.x} y={cy}
-                          fill={layer.color} fontSize={dialFont * 0.9} fontWeight={layer.font_weight ?? 600}>{Math.round(fraction * 100)}%</text>}
-                        {layer.show_timer !== false && timer && <text x={layer.x} y={cy + radius * 0.44}
-                          fill={layer.label_color} fontSize={dialFont * 0.52}>{timer}</text>}
-                      </g>
-                    );
-                  }
-                  const rotate = `rotate(-90 ${layer.x} ${layer.y+8})`;
-                  return (
-                    <g key={layer.id}>
-                      {widgetBackdrops?.get(layer.id)}
-                      {dial && <>
-                        <circle cx={layer.x} cy={layer.y+8} r={radius} fill={layer.glass && !layer.backdrop ? '#192232cc' : 'none'} stroke="#ffffff38" strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)} pathLength={100} strokeDasharray={`${sweep} 100`} transform={rotate} strokeLinecap="round" />
-                        <circle cx={layer.x} cy={layer.y+8} r={radius} fill="none" stroke={layer.color} strokeWidth={layer.quota_outer_stroke ?? Math.max(3, layer.font_size * 0.16)}
-                          pathLength={100} strokeDasharray={`${fraction * sweep} 100`} transform={rotate} strokeLinecap="round" />
-                      </>}
-                      {!dial && !layer.backdrop && layer.glass && (shape === 'card' || shape === 'bar') &&
-                        <rect x={left} y={top} width={width} height={height} rx={14} fill="#192232dd" />}
-                      {shape === 'bar' && <>
-                        <rect x={left+12} y={top+height-13} width={width-24} height={5} rx={2} fill="#ffffff38" />
-                        <rect x={left+12} y={top+height-13} width={(width-24)*fraction} height={5} rx={2} fill={layer.color} />
-                      </>}
-                      <text x={layer.x} y={layer.y} fill={layer.color} fontSize={dial ? dialFont : layer.font_size}
-                        fontWeight={layer.font_weight ?? 600} textAnchor="middle" dominantBaseline="central">{dial ? (layer.show_percent === false ? '' : Math.round(fraction*100) + '%') : txt}</text>
-                      {dial && layer.show_timer !== false && txt.includes(' · ') && <text x={layer.x} y={layer.y - layer.font_size * 0.75}
-                        fill={layer.color} fontSize={dialFont * 0.52} textAnchor="middle">{txt.split(' · ')[1]}</text>}
-                      <text x={layer.x} y={layer.y + layer.font_size * (ai ? 0.68 : -0.62)} fill={layer.label_color} textAnchor="middle"
-                        fontSize={Math.max(11, layer.font_size*0.34)}>{layer.label}</text>
-                    </g>
-                  );
-                }
-                return (
-                  <g key={layer.id}>
-                    {widgetBackdrops?.get(layer.id)}
-                    <text
-                    x={layer.x}
-                    y={layer.y}
-                    fill={layer.color}
-                    fontSize={layer.font_size}
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                  >
-                    {layer.content}
-                    </text>
-                  </g>
-                );
-              })}
+              {theme.layers.map((layer) => !isInactive(layer) && (
+                <g key={layer.id}>
+                  {widgetBackdrops?.get(layer.id)}
+                  <g transform={layerRotateTransform(layer)}>{renderDemoLayer(layer)}</g>
+                </g>
+              ))}
             </svg>
           )}
 
           {/* Unified interactive drag & resize overlay for background + all foreground layers */}
+          {(previewBase64 || !isTauriRuntime()) && (
           <svg
             viewBox={`0 0 ${status.width} ${status.height}`}
             style={{
@@ -570,12 +687,12 @@ export function ScreenStage({
               width={status.width}
               height={status.height}
               fill="transparent"
-              style={{ cursor: isBgSelected ? 'move' : 'default' }}
+              style={{ cursor: canTransformBackground ? 'move' : 'default' }}
               onPointerDown={(e) => startBackgroundDrag(e, 'move')}
             />
 
             {/* Corner zoom handle on viewport when Background is selected (video itself moves directly) */}
-            {isBgSelected && (
+            {canTransformBackground && (
               <circle
                 cx={status.width - 14}
                 cy={status.height - 14}
@@ -616,32 +733,38 @@ export function ScreenStage({
 
             {/* Hitboxes for every foreground layer */}
             {theme.layers.map((layer) => {
-              if (previewBase64 && !boxes[layer.id]) return null;
               const b = boundsOf(layer);
               const isSelected = layer.id === selectedLayerId;
+              const inactive = isInactive(layer);
               return (
-                <rect
-                  key={layer.id}
+                <g key={layer.id}>
+                  <rect
                   x={b.left}
                   y={b.top}
                   width={b.width}
                   height={b.height}
-                  fill="transparent"
-                  stroke={isSelected ? '#6ea8ff' : 'transparent'}
-                  strokeWidth={isSelected ? 2 : 0}
-                  strokeDasharray={isSelected ? '6 4' : undefined}
-                  style={{ cursor: 'move' }}
+                  fill={inactive ? '#141d2e80' : 'transparent'}
+                  stroke={isSelected ? '#6ea8ff' : inactive ? '#8596ae' : 'transparent'}
+                  strokeWidth={isSelected ? 2 : inactive ? 1 : 0}
+                  strokeDasharray={isSelected || inactive ? '6 4' : undefined}
+                  style={{ cursor: layer.locked ? 'default' : 'move' }}
                   onPointerDown={(e) => startLayerDrag(e, 'move', layer)}
-                />
+                  />
+                  {inactive && <text x={b.left + b.width / 2} y={b.top + b.height / 2}
+                    fill="#D1D8E5" fontSize={12} textAnchor="middle" dominantBaseline="central" pointerEvents="none">
+                    {layer.kind === 'music' ? t('Музыка')
+                      : layer.kind === 'sensor_value' && layer.label ? layer.label : t('Сенсор')}
+                  </text>}
+                </g>
               );
             })}
 
             {/* Corner resize handle for the selected foreground layer */}
-            {selectedLayer && (!previewBase64 || boxes[selectedLayer.id]) &&
+            {selectedLayer && !selectedLayer.locked &&
               (() => {
                 const b = boundsOf(selectedLayer);
-                const hx = b.left + b.width;
-                const hy = b.top + b.height;
+                const hx = Math.min(status.width - 9, b.left + b.width);
+                const hy = Math.min(status.height - 9, b.top + b.height);
                 return (
                   <g
                     style={{ cursor: 'nwse-resize' }}
@@ -659,6 +782,7 @@ export function ScreenStage({
                 );
               })()}
           </svg>
+          )}
         </div>
       </div>
 

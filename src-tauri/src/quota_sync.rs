@@ -31,7 +31,17 @@ pub fn spawn(
         let mut previous = Vec::new();
         while !stopping.load(Ordering::Acquire) {
             let Ok(state) = engine.lock() else { return };
-            let providers = state.latest_sensors.running_providers.clone();
+            let has_ai_layer = state.active_theme.layers.iter().any(|layer| match layer {
+                crate::theme::Layer::SensorValue { sensor_id, .. }
+                | crate::theme::Layer::RingGauge { sensor_id, .. }
+                | crate::theme::Layer::BarGauge { sensor_id, .. } => sensor_id.starts_with("ai."),
+                _ => false,
+            });
+            let providers = if has_ai_layer {
+                state.latest_sensors.running_providers.clone()
+            } else {
+                Vec::new()
+            };
             drop(state);
             if previous != providers {
                 worker = None; // Drop the job immediately, including any outstanding requests.
@@ -51,7 +61,7 @@ pub fn spawn(
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(250));
         }
     });
 }

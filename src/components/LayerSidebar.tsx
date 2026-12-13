@@ -3,16 +3,22 @@ import {
   Activity,
   Bot,
   Circle,
+  Clock,
   Film,
   FolderOpen,
   Image as ImageIcon,
+  Lock,
+  LockOpen,
   Minus,
+  Music2,
   Trash2,
   X,
   Type,
 } from 'lucide-react';
 import {
   BACKGROUND_LAYER_ID,
+  CLOCK_SENSOR_ID,
+  SENSOR_SHAPES,
   type BackgroundSource,
   type Layer,
   type SensorSnapshot,
@@ -28,7 +34,9 @@ interface LayerSidebarProps {
   themes: Theme[];
   activeThemeId: string;
   onSelectLayer: (id: string) => void;
-  onAddLayer: (kind: Layer['kind']) => void;
+  onAddLayer: (kind: 'text' | 'music' | 'clock') => void;
+  onAddSensor: () => void;
+  onToggleLayerLock: (layer: Layer) => void;
   onAddAiQuotaLayer: (service: 'chatgpt' | 'antigravity' | 'claude') => void;
   onDeleteLayer: (id: string) => void;
   onSelectTheme: (theme: Theme) => void;
@@ -61,6 +69,8 @@ export function LayerSidebar({
   activeThemeId,
   onSelectLayer,
   onAddLayer,
+  onAddSensor,
+  onToggleLayerLock,
   onAddAiQuotaLayer,
   onDeleteLayer,
   onSelectTheme,
@@ -70,23 +80,28 @@ export function LayerSidebar({
   const { t } = useLocale();
   const formatLive = (layer: Layer): string => {
     if (layer.kind === 'text') return layer.content.slice(0, 10);
+    if (layer.kind === 'music') return sensors.music?.source ?? t('Пауза');
     const reading = sensors.readings.find((r) => r.id === layer.sensor_id);
     if (!reading) return '--';
+    if (layer.kind === 'sensor_value' && layer.sensor_id === CLOCK_SENSOR_ID
+      && layer.clock_show_seconds === false) return reading.display_text?.slice(0, 5) ?? '--';
     if (reading.display_text) return reading.display_text;
     return `${Math.round(reading.value)}${reading.unit}`;
   };
 
   const labelOf = (layer: Layer): string => {
-    switch (layer.kind) {
-      case 'sensor_value':
-        return layer.label || layer.sensor_id;
-      case 'text':
-        return t("Текст");
-      case 'ring_gauge':
-        return `${t("Кольцо")} · ${layer.sensor_id}`;
-      case 'bar_gauge':
-        return `${t("Шкала")} · ${layer.sensor_id}`;
+    if (layer.kind === 'text') return layer.content.trim() || t('Текст');
+    if (layer.kind === 'music') return t('Музыка');
+    if ('sensor_id' in layer && layer.sensor_id === CLOCK_SENSOR_ID) return t('Время');
+    if (layer.kind === 'sensor_value' && layer.sensor_id.startsWith('ai.')) {
+      return layer.label || layer.sensor_id;
     }
+    const reading = sensors.readings.find(r => r.id === layer.sensor_id);
+    const name = reading?.name || ('label' in layer && layer.label) || t('Датчик');
+    const shape = layer.kind === 'ring_gauge' ? layer.style ?? 'horseshoe'
+      : layer.kind === 'bar_gauge' ? 'bar' : 'value';
+    const shapeLabel = SENSOR_SHAPES.find(([id]) => id === shape)?.[1];
+    return shapeLabel ? `${name} · ${t(shapeLabel)}` : name;
   };
 
   const bgInfo = backgroundLabel(background, t);
@@ -96,38 +111,51 @@ export function LayerSidebar({
       <div className="panel-section">
         <h2 className="section-title">{t("Слои")}</h2>
         <div className="layer-list">
-          {layers.map((layer) => (
-            <div
-              key={layer.id}
-              className={`layer-row ${selectedLayerId === layer.id ? 'selected' : ''}`}
-              onClick={() => onSelectLayer(layer.id)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => e.key === 'Enter' && onSelectLayer(layer.id)}
-            >
-              <span className="layer-meta">
-                {layer.kind === 'sensor_value' && <Activity size={13} />}
-                {layer.kind === 'text' && <Type size={13} />}
-                {layer.kind === 'ring_gauge' && <Circle size={13} />}
-                {layer.kind === 'bar_gauge' && <Minus size={13} />}
-                <span>{labelOf(layer)}</span>
-              </span>
-              <span className="layer-meta">
-                <span className="layer-val tabular">{formatLive(layer)}</span>
-                <button
-                  className="btn btn-icon"
-                  style={{ padding: 2, border: 'none', background: 'transparent' }}
-                  title={t("Удалить слой")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteLayer(layer.id);
-                  }}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </span>
-            </div>
-          ))}
+          {layers.map((layer) => {
+            const label = labelOf(layer);
+            return (
+              <div
+                key={layer.id}
+                className={`layer-row ${selectedLayerId === layer.id ? 'selected' : ''}`}
+                onClick={() => onSelectLayer(layer.id)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => e.key === 'Enter' && onSelectLayer(layer.id)}
+              >
+                <span className="layer-meta">
+                  {layer.kind === 'sensor_value' && (layer.sensor_id === CLOCK_SENSOR_ID
+                    ? <Clock size={13} /> : <Activity size={13} />)}
+                  {layer.kind === 'text' && <Type size={13} />}
+                  {layer.kind === 'music' && <Music2 size={13} />}
+                  {layer.kind === 'ring_gauge' && <Circle size={13} />}
+                  {layer.kind === 'bar_gauge' && <Minus size={13} />}
+                  <span title={label}>{label}</span>
+                </span>
+                <span className="layer-meta">
+                  <span className="layer-val tabular">{formatLive(layer)}</span>
+                  <button type="button" className={`btn layer-action ${layer.locked ? 'locked' : ''}`}
+                    aria-label={t(layer.locked ? 'Разблокировать слой' : 'Закрепить слой')}
+                    title={t(layer.locked ? 'Разблокировать слой' : 'Закрепить слой')}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleLayerLock(layer);
+                    }}>
+                    {layer.locked ? <Lock size={12} /> : <LockOpen size={12} />}
+                  </button>
+                  <button
+                    className="btn layer-action"
+                    title={t("Удалить слой")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteLayer(layer.id);
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
 
           {/* Background image/video layer at bottom of the layer stack */}
           <div
@@ -160,14 +188,16 @@ export function LayerSidebar({
         </div>
 
         <div className="add-grid">
-          <button className="btn" onClick={() => onAddLayer('sensor_value')}>
+          <button className="btn" onClick={onAddSensor}>
             <Activity size={13} /> {t("Сенсор")} </button>
           <button className="btn" onClick={() => onAddLayer('text')}>
             <Type size={13} /> {t("Текст")} </button>
-          <button className="btn" onClick={() => onAddLayer('ring_gauge')}>
-            <Circle size={13} /> {t("Кольцо")} </button>
-          <button className="btn" onClick={() => onAddLayer('bar_gauge')}>
-            <Minus size={13} /> {t("Шкала")} </button>
+          <button className="btn" onClick={() => onAddLayer('music')}>
+            <Music2 size={13} /> {t('Музыка')}
+          </button>
+          <button className="btn" onClick={() => onAddLayer('clock')}>
+            <Clock size={13} /> {t('Время')}
+          </button>
           <h3 className="section-title" style={{ gridColumn: 'span 2', margin: '10px 0 2px' }}>{t("AI Токены")}</h3>
           <button className="btn" onClick={() => onAddAiQuotaLayer('chatgpt')}>
             <Bot size={13} /> ChatGPT

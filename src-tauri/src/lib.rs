@@ -9,6 +9,7 @@ pub mod render;
 pub mod sensors;
 pub mod theme;
 pub mod tray;
+pub mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,8 +18,9 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 use crate::commands::{
-    apply_theme, delete_theme, get_bootstrap_state, import_trcc_theme, preview_layers,
-    relaunch_as_admin, set_paused, set_screen_off, step_frame, update_settings, AppState,
+    apply_theme, check_for_updates, delete_theme, get_bootstrap_state, import_trcc_theme,
+    install_update, preview_layers, relaunch_as_admin, set_paused, set_screen_off, step_frame,
+    update_settings, AppState,
 };
 use crate::engine::{spawn_engine, EngineSharedState};
 use crate::theme::{Theme, ThemeStore};
@@ -32,7 +34,7 @@ pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "thermalright_lcd_lib=info".into()),
+                .unwrap_or_else(|_| "cooler_lcd_studio_lib=info".into()),
         )
         .init();
 
@@ -104,6 +106,7 @@ pub fn run() {
             app.manage(AppState {
                 store: Mutex::new(store),
                 engine: Arc::clone(&engine_shared),
+                explicit_quit: Arc::clone(&explicit_quit),
             });
 
             if !std::env::args_os().any(|arg| arg == "--minimized") {
@@ -123,6 +126,8 @@ pub fn run() {
             relaunch_as_admin,
             update_settings,
             import_trcc_theme,
+            check_for_updates,
+            install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Cooler LCD Studio");

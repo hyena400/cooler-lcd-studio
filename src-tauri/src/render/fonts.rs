@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use ab_glyph::{Font, FontArc, Glyph, PxScale, Rect, ScaleFont};
 use tiny_skia::Pixmap;
 
 use crate::render::contrast::parse_hex_color;
@@ -104,6 +104,46 @@ pub fn measure_text(text: &str, font: &FontArc, font_size: f32) -> (f32, f32) {
     (width.max(1.0), height.max(font_size * 0.8))
 }
 
+fn centered_glyphs<'a>(
+    text: &'a str,
+    font: &'a FontArc,
+    font_size: f32,
+    cx: f32,
+    cy: f32,
+) -> impl Iterator<Item = Glyph> + 'a {
+    let scale = PxScale::from(font_size.max(8.0));
+    let scaled = font.as_scaled(scale);
+    let (width, _) = measure_text(text, font, font_size);
+    let baseline_y = (cy + (scaled.ascent() + scaled.descent()) * 0.5).round();
+    let mut cursor_x = (cx - width * 0.5).round();
+    let mut prev = None;
+    text.chars().map(move |ch| {
+        let id = font.glyph_id(ch);
+        if let Some(previous) = prev {
+            cursor_x += scaled.kern(previous, id);
+        }
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
+        cursor_x += scaled.h_advance(id);
+        prev = Some(id);
+        glyph
+    })
+}
+
+pub(super) fn centered_text_bounds(
+    text: &str,
+    font: &FontArc,
+    font_size: f32,
+    cy: f32,
+) -> Option<Rect> {
+    centered_glyphs(text, font, font_size, 0.0, cy)
+        .filter_map(|glyph| font.outline_glyph(glyph))
+        .map(|glyph| glyph.px_bounds())
+        .reduce(|a, b| Rect {
+            min: ab_glyph::point(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+            max: ab_glyph::point(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+        })
+}
+
 const LINEAR_STEPS: usize = 4095;
 
 struct TextColorLut {
@@ -137,7 +177,8 @@ impl TextColorLut {
 
     fn blend(&self, background: u8, foreground_linear: f32, alpha: f32) -> u8 {
         let background_linear = self.linear[background as usize];
-        let linear = background_linear + (foreground_linear - background_linear) * alpha;
+        let linear = (background_linear + (foreground_linear - background_linear) * alpha)
+            .clamp(0.0, 1.0);
         self.srgb[(linear * LINEAR_STEPS as f32).round() as usize]
     }
 }
@@ -157,17 +198,30 @@ pub fn draw_text_centered(
     weight: u16,
     hex_color: &str,
 ) {
+    draw_text_centered_faded(
+        pixmap, text, cx, cy, font_size, family, weight, hex_color, None,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "drawing primitive with explicit font, position and optional glyph opacity"
+)]
+pub(super) fn draw_text_centered_faded(
+    pixmap: &mut Pixmap,
+    text: &str,
+    cx: f32,
+    cy: f32,
+    font_size: f32,
+    family: &str,
+    weight: u16,
+    hex_color: &str,
+    faded: Option<(char, f32)>,
+) {
     let Some(font) = load_font(family, weight) else {
         return;
     };
 
-    let scale = PxScale::from(font_size.max(8.0));
-    let scaled = font.as_scaled(scale);
-    let (total_w, _) = measure_text(text, &font, font_size);
-
-    // Pixel-align the baseline and the start of the line while retaining glyph advances.
-    let baseline_y = (cy + (scaled.ascent() + scaled.descent()) * 0.5).round();
-    let mut cursor_x = (cx - total_w * 0.5).round();
     let [cr, cg, cb, ca] = parse_hex_color(hex_color);
     let rgb = [cr, cg, cb];
     let color_alpha = ca as f32 / 255.0;
@@ -178,17 +232,17 @@ pub fn draw_text_centered(
     let ph = pixmap.height() as i32;
     let data = pixmap.data_mut();
 
-    let mut prev = None;
-    for ch in text.chars() {
-        let gid = font.glyph_id(ch);
-        if let Some(p) = prev {
-            cursor_x += scaled.kern(p, gid);
+    for (glyph, ch) in centered_glyphs(text, &font, font_size, cx, cy).zip(text.chars()) {
+        let opacity = faded
+            .filter(|(character, _)| *character == ch)
+            .map_or(1.0, |(_, alpha)| alpha);
+        if opacity <= 0.0 {
+            continue;
         }
-        let glyph = gid.with_scale_and_position(scale, ab_glyph::point(cursor_x, baseline_y));
         if let Some(outlined) = font.outline_glyph(glyph) {
             let bounds = outlined.px_bounds();
             outlined.draw(|gx, gy, cov| {
-                let alpha = (cov * color_alpha).clamp(0.0, 1.0);
+                let alpha = (cov * color_alpha * opacity).clamp(0.0, 1.0);
                 if alpha <= 0.005 {
                     return;
                 }
@@ -214,7 +268,5 @@ pub fn draw_text_centered(
                 }
             });
         }
-        cursor_x += scaled.h_advance(gid);
-        prev = Some(gid);
     }
 }

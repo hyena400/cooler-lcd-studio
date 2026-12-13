@@ -1,19 +1,20 @@
 import { useLocale } from "../lib/i18n";
-import { ringFontSize } from '../lib/layerBounds';
+import { reshapeSensorWidget, ringFontSize } from '../lib/layerBounds';
 import {
   AlertTriangle,
   Image as ImageIcon,
   Maximize2,
   RotateCcw,
-  Sparkles,
 } from 'lucide-react';
 import {
   BACKGROUND_LAYER_ID,
+  CLOCK_SENSOR_ID,
+  SENSOR_SHAPES,
   type ContrastReport,
-  type GaugeStyle,
   type Layer,
   type MediaTransform,
   type SensorSnapshot,
+  type SensorShape,
   type Theme,
 } from '../types';
 
@@ -72,6 +73,7 @@ export function Inspector({
 }: InspectorProps) {
   const { t } = useLocale();
   const isBgSelected = selectedLayerId === BACKGROUND_LAYER_ID;
+  const isMediaBackground = theme.background.kind !== 'solid';
   const bgTransform = theme.background_transform ?? {
     offset_x: 0,
     offset_y: 0,
@@ -79,6 +81,14 @@ export function Inspector({
     fit: 'contain' as const,
   };
   const currentFit = bgTransform.fit ?? 'contain';
+  const ringTextVisible = selectedLayer?.kind === 'ring_gauge' && selectedLayer.show_percent !== false;
+  const quotaLayer = selectedLayer?.kind === 'sensor_value' && selectedLayer.sensor_id.startsWith('ai.')
+    ? selectedLayer : null;
+  const quotaDial = quotaLayer?.quota_shape === 'ring' || quotaLayer?.quota_shape === 'horseshoe';
+  const quotaMetric = quotaLayer?.sensor_id.split('.')[2] ?? '';
+  const quotaHasTimer = /(?:^|_)(short|weekly|monthly|reset)$/.test(quotaMetric);
+  const canPairHorseshoes = quotaLayer?.quota_shape === 'horseshoe' && /(?:^|_)short$/.test(quotaMetric);
+  const pairedHorseshoes = canPairHorseshoes && quotaLayer?.paired_quota === true;
 
   const contrast = selectedLayer
     ? contrastReports.find((c) => c.layer_id === selectedLayer.id)
@@ -100,69 +110,87 @@ export function Inspector({
             >
               <ImageIcon size={14} /> {t("Заменить видео / фото / .zt")} </button>
 
-            <div className="field">
-              <label>{t("Подгонка кадра")}</label>
-              <div className="segmented">
+            {isMediaBackground && (
+              <>
+                <div className="field">
+                  <label>{t("Подгонка кадра")}</label>
+                  <div className="segmented">
+                    <button
+                      className={`btn ${currentFit === 'contain' ? 'active' : ''}`}
+                      onClick={() =>
+                        onUpdateBackgroundTransform({
+                          ...bgTransform,
+                          fit: 'contain',
+                          offset_x: 0,
+                          offset_y: 0,
+                          scale: 1,
+                        })
+                      }
+                    >{t("Вписать")} </button>
+                    <button
+                      className={`btn ${currentFit === 'cover' ? 'active' : ''}`}
+                      onClick={() =>
+                        onUpdateBackgroundTransform({
+                          ...bgTransform,
+                          fit: 'cover',
+                          offset_x: 0,
+                          offset_y: 0,
+                          scale: 1,
+                        })
+                      }
+                    >{t("Заполнить")} </button>
+                    <button
+                      className={`btn ${currentFit === 'stretch' ? 'active' : ''}`}
+                      onClick={() =>
+                        onUpdateBackgroundTransform({
+                          ...bgTransform,
+                          fit: 'stretch',
+                          offset_x: 0,
+                          offset_y: 0,
+                          scale: 1,
+                        })
+                      }
+                    >{t("Растянуть")} </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>
+                    <span>{t("Масштаб")}</span>
+                    <span className="tabular">{Math.round(bgTransform.scale * 100)}%</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={20}
+                    max={300}
+                    value={Math.round(bgTransform.scale * 100)}
+                    onChange={(e) =>
+                      onUpdateBackgroundTransform({
+                        ...bgTransform,
+                        scale: Number(e.target.value) / 100,
+                      })
+                    }
+                  />
+                </div>
+
                 <button
-                  className={`btn ${currentFit === 'contain' ? 'active' : ''}`}
+                  className="btn"
+                  style={{ width: '100%', marginBottom: 14 }}
                   onClick={() =>
                     onUpdateBackgroundTransform({
-                      ...bgTransform,
-                      fit: 'contain',
                       offset_x: 0,
                       offset_y: 0,
                       scale: 1,
+                      fit: currentFit,
                     })
                   }
-                >{t("Вписать")} </button>
-                <button
-                  className={`btn ${currentFit === 'cover' ? 'active' : ''}`}
-                  onClick={() =>
-                    onUpdateBackgroundTransform({
-                      ...bgTransform,
-                      fit: 'cover',
-                      offset_x: 0,
-                      offset_y: 0,
-                      scale: 1,
-                    })
-                  }
-                >{t("Заполнить")} </button>
-                <button
-                  className={`btn ${currentFit === 'stretch' ? 'active' : ''}`}
-                  onClick={() =>
-                    onUpdateBackgroundTransform({
-                      ...bgTransform,
-                      fit: 'stretch',
-                      offset_x: 0,
-                      offset_y: 0,
-                      scale: 1,
-                    })
-                  }
-                >{t("Растянуть")} </button>
-              </div>
-            </div>
+                >
+                  <RotateCcw size={13} /> {t("Сбросить позицию")} </button>
+              </>
+            )}
 
             <div className="field">
-              <label>
-                <span>{t("Масштаб")}</span>
-                <span className="tabular">{Math.round(bgTransform.scale * 100)}%</span>
-              </label>
-              <input
-                type="range"
-                min={20}
-                max={300}
-                value={Math.round(bgTransform.scale * 100)}
-                onChange={(e) =>
-                  onUpdateBackgroundTransform({
-                    ...bgTransform,
-                    scale: Number(e.target.value) / 100,
-                  })
-                }
-              />
-            </div>
-
-            <div className="field">
-              <label>{t("Цвет заливки (если без видео)")}</label>
+              <label>{t(isMediaBackground ? "Заменить фон цветом" : "Цвет фона")}</label>
               <div className="swatches">
                 {BG_SWATCHES.map((s) => (
                   <button
@@ -183,44 +211,30 @@ export function Inspector({
               </div>
             </div>
 
-            <button
-              className="btn"
-              style={{ width: '100%' }}
-              onClick={() =>
-                onUpdateBackgroundTransform({
-                  offset_x: 0,
-                  offset_y: 0,
-                  scale: 1,
-                  fit: currentFit,
-                })
-              }
-            >
-              <RotateCcw size={13} /> {t("Сбросить позицию")} </button>
           </>
         ) : !selectedLayer ? (
           <p style={{ color: 'var(--text-3)', margin: 0 }}>{t("Нажмите на любой элемент прямо на экране или в списке слева.")} </p>
         ) : (
           <>
+            {selectedLayer.kind === 'sensor_value' && selectedLayer.sensor_id === CLOCK_SENSOR_ID && (
+              <label className="checkbox-row">
+                {t("Показывать секунды")}
+                <input type="checkbox" checked={selectedLayer.clock_show_seconds ?? true}
+                  onChange={event => onUpdateLayer({ ...selectedLayer, clock_show_seconds: event.target.checked })} />
+              </label>
+            )}
             {contrast && !contrast.passes_aa && (
               <div className="contrast-alert">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <AlertTriangle size={14} />
                   <span className="tabular">{t("Низкий контраст") + " ("}{contrast.ratio}:1)</span>
                 </div>
-                {(selectedLayer.kind === 'sensor_value' || selectedLayer.kind === 'text') && (
-                  <button
-                    className="btn"
-                    onClick={() => onUpdateLayer({ ...selectedLayer, glass: true })}
-                  >
-                    <Sparkles size={13} /> {t("Включить Liquid Glass подложку")} </button>
-                )}
               </div>
             )}
 
-            {(selectedLayer.kind === 'ring_gauge' ||
-              (selectedLayer.kind === 'sensor_value' && selectedLayer.sensor_id.startsWith('ai.') && (selectedLayer.quota_shape === 'ring' || selectedLayer.quota_shape === 'horseshoe'))) && (
+            {(selectedLayer.kind === 'ring_gauge' || selectedLayer.kind === 'sensor_value' && quotaDial) && (
               <label className="checkbox-row">
-                {selectedLayer.kind === 'sensor_value' && selectedLayer.paired_quota ? t("Проценты короткого лимита") : t("Проценты в центре")}
+                {pairedHorseshoes ? t("Проценты короткого лимита") : t("Проценты в центре")}
                 <input type="checkbox" checked={selectedLayer.show_percent ?? true}
                   onChange={event => onUpdateLayer({ ...selectedLayer, show_percent: event.target.checked })} />
               </label>
@@ -228,14 +242,58 @@ export function Inspector({
 
             {selectedLayer.kind === 'sensor_value' && selectedLayer.sensor_id.startsWith('ai.') ? (
               <div className="quota-editor">
-                {(selectedLayer.quota_shape === 'ring' || selectedLayer.quota_shape === 'horseshoe') && (
+                {(selectedLayer.sensor_id.endsWith('short') ||
+                  selectedLayer.sensor_id.endsWith('.pct') ||
+                  selectedLayer.sensor_id.endsWith('.reset')) && (
+                  <>
+                    <label className="checkbox-row">
+                      {t("Проценты недельного лимита")}
+                      <input
+                        type="checkbox"
+                        checked={selectedLayer.show_weekly_percent ?? true}
+                        onChange={event =>
+                          onUpdateLayer({ ...selectedLayer, show_weekly_percent: event.target.checked })
+                        }
+                      />
+                    </label>
+                    {selectedLayer.show_weekly_percent !== false && (
+                      <label className="field">
+                        <span>
+                          {t("Размер % недельного лимита ·")}{' '}
+                          {Math.round(
+                            selectedLayer.weekly_percent_font_size ??
+                              Math.max(8, Math.min(28, selectedLayer.font_size * 0.52)),
+                          )}{' '}
+                          {t("пкс")}
+                        </span>
+                        <input
+                          type="range"
+                          min={8}
+                          max={64}
+                          step={1}
+                          value={Math.round(
+                            selectedLayer.weekly_percent_font_size ??
+                              Math.max(8, Math.min(28, selectedLayer.font_size * 0.52)),
+                          )}
+                          onChange={event =>
+                            onUpdateLayer({
+                              ...selectedLayer,
+                              weekly_percent_font_size: event.target.valueAsNumber,
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+                {quotaDial && quotaHasTimer && (
                   <label className="checkbox-row">
-                    {selectedLayer.paired_quota ? t("Таймер короткого лимита") : t("Время до сброса")}
+                    {pairedHorseshoes ? t("Таймер короткого лимита") : t("Время до сброса")}
                     <input type="checkbox" checked={selectedLayer.show_timer ?? true}
                       onChange={event => onUpdateLayer({ ...selectedLayer, show_timer: event.target.checked })} />
                   </label>
                 )}
-                {(selectedLayer.quota_shape === 'ring' || selectedLayer.quota_shape === 'horseshoe') && (
+                {quotaDial && (
                   <label className="field">
                     <span>{t("Радиус, пкс")}</span>
                     <input className="input" type="number" min={24} max={160} step={1}
@@ -261,12 +319,12 @@ export function Inspector({
                         value={selectedLayer.quota_outer_stroke ?? Math.max(3, selectedLayer.font_size * 0.16)}
                         onChange={event => onUpdateLayer({ ...selectedLayer, quota_outer_stroke: event.target.valueAsNumber })} />
                     </label>
-                    {/(?:[._])short$/.test(selectedLayer.sensor_id) && (
+                    {canPairHorseshoes && (
                       <label className="checkbox-row">{t("Вторая подкова")} <input type="checkbox" checked={selectedLayer.paired_quota ?? false}
                           onChange={event => onUpdateLayer({ ...selectedLayer, paired_quota: event.target.checked })} />
                       </label>
                     )}
-                    {selectedLayer.paired_quota && (
+                    {pairedHorseshoes && (
                       <>
                         <div className="field">
                           <label htmlFor="quota-layout">{t("Расположение подков")}</label>
@@ -302,7 +360,7 @@ export function Inspector({
                     )}
                   </>
                 )}
-                {selectedLayer.paired_quota ? (
+                {pairedHorseshoes ? (
                   <p className="quota-note">{t("Первая подкова показывает короткий лимит, вторая — недельный.")}</p>
                 ) : <>
                 <div className="field">
@@ -352,27 +410,47 @@ export function Inspector({
                 </div>
                 </>}
               </div>
-            ) : 'sensor_id' in selectedLayer && (
-              <div className="field">
-                <label>{t("Датчик")}</label>
-                <select
-                  className="select"
-                  value={selectedLayer.sensor_id}
-                  onChange={(e) =>
-                    onUpdateLayer({ ...selectedLayer, sensor_id: e.target.value })
-                  }
-                >
-                  {sensors.readings.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({Math.round(r.value)}
-                      {r.unit})
-                    </option>
-                  ))}
-                </select>
-              </div>
+            ) : 'sensor_id' in selectedLayer && selectedLayer.sensor_id !== CLOCK_SENSOR_ID && (
+              <>
+                <div className="field">
+                  <label htmlFor="sensor-widget-shape">{t("Форма отображения")}</label>
+                  <select
+                    id="sensor-widget-shape"
+                    className="select"
+                    value={selectedLayer.kind === 'ring_gauge' ? selectedLayer.style ?? 'horseshoe'
+                      : selectedLayer.kind === 'bar_gauge' ? 'bar' : 'value'}
+                    onChange={(event) => {
+                      const name = sensors.readings.find(r => r.id === selectedLayer.sensor_id)?.name ?? selectedLayer.sensor_id;
+                      onUpdateLayer(reshapeSensorWidget(selectedLayer, event.target.value as SensorShape, name));
+                    }}
+                  >
+                    {SENSOR_SHAPES.map(([shape, label]) => (
+                      <option key={shape} value={shape}>{t(label)}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="sensor-widget-source">{t("Датчик")}</label>
+                  <select
+                    id="sensor-widget-source"
+                    className="select"
+                    value={selectedLayer.sensor_id}
+                    onChange={(e) =>
+                      onUpdateLayer({ ...selectedLayer, sensor_id: e.target.value })
+                    }
+                  >
+                    {sensors.readings.filter(r => r.category !== 'ai' && r.id !== CLOCK_SENSOR_ID).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({Math.round(r.value)}
+                        {r.unit})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
             )}
 
-            {(selectedLayer.kind === 'sensor_value' || selectedLayer.kind === 'ring_gauge') && (
+            {(selectedLayer.kind === 'sensor_value' || ringTextVisible) && (
               <div className="field">
                 <label>{t("Подпись")}</label>
                 <input
@@ -401,7 +479,7 @@ export function Inspector({
               </div>
             )}
 
-            {(selectedLayer.kind === 'sensor_value' || selectedLayer.kind === 'text' || selectedLayer.kind === 'ring_gauge') && (
+            {(selectedLayer.kind === 'sensor_value' || selectedLayer.kind === 'text' || ringTextVisible || selectedLayer.kind === 'music') && (
               <>
                 <div className="field">
                   <label>{t("Шрифт")}</label>
@@ -462,30 +540,19 @@ export function Inspector({
               </>
             )}
 
-            {/* Horseshoe / Semi / Circle Gauge Controls */}
+            {selectedLayer.kind === 'music' && (
+              <div className="field">
+                <label htmlFor="music-widget-width">{t("Ширина")}</label>
+                <input id="music-widget-width" type="range" min={72} max={screenWidth}
+                  value={selectedLayer.width}
+                  onChange={event => onUpdateLayer({ ...selectedLayer, width: event.target.valueAsNumber })} />
+                <p className="quota-note">{sensors.music?.title
+                  ?? t("Виджет появится, когда начнётся воспроизведение.")}</p>
+              </div>
+            )}
+
             {selectedLayer.kind === 'ring_gauge' && (
               <>
-                <div className="field">
-                  <label>{t("Форма шкалы")}</label>
-                  <div className="segmented">
-                    {(
-                      [
-                        { id: 'horseshoe', label: t("Подкова") },
-                        { id: 'semi', label: t("Полукруг") },
-                        { id: 'circle', label: t("Круг") },
-                      ] as { id: GaugeStyle; label: string }[]
-                    ).map((st) => (
-                      <button
-                        key={st.id}
-                        className={`btn ${(selectedLayer.style ?? 'horseshoe') === st.id ? 'active' : ''}`}
-                        onClick={() => onUpdateLayer({ ...selectedLayer, style: st.id })}
-                      >
-                        {st.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div className="field">
                   <label>
                     <span>{t("Радиус")}</span>
@@ -617,32 +684,27 @@ export function Inspector({
             {selectedLayer.backdrop && (
               <>
                 <label className="field">
-                  {t("Цвет подложки")}
-                  <input type="color" className="color-picker-native"
-                    value={selectedLayer.backdrop_color ?? '#0D0F14'}
-                    onChange={event => onUpdateLayer({ ...selectedLayer, backdrop_color: event.target.value })} />
-                </label>
-                <label className="field">
                   <span>{t("Прозрачность подложки")} · {100 - (selectedLayer.backdrop_opacity ?? 65)}%</span>
                   <input type="range" min={0} max={100} step={1}
                     value={100 - (selectedLayer.backdrop_opacity ?? 65)}
                     onChange={event => onUpdateLayer({ ...selectedLayer, backdrop_opacity: 100 - event.target.valueAsNumber })} />
                 </label>
+                {(selectedLayer.backdrop_opacity ?? 65) > 0 && (
+                  <label className="field">
+                    {t("Цвет подложки")}
+                    <input type="color" className="color-picker-native"
+                      value={selectedLayer.backdrop_color ?? '#0D0F14'}
+                      onChange={event => onUpdateLayer({ ...selectedLayer, backdrop_color: event.target.value })} />
+                  </label>
+                )}
               </>
             )}
 
-            {/* Liquid Glass Effect directly on the AIO LCD */}
-            <label className="checkbox-row">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Sparkles size={13} color="var(--accent)" />{t("Стиль Liquid Glass на СЖО")} </span>
-              <input
-                type="checkbox"
-                disabled={selectedLayer.kind === 'sensor_value' && selectedLayer.quota_shape === 'text'}
-                checked={Boolean(selectedLayer.glass) && !(selectedLayer.kind === 'sensor_value' && selectedLayer.quota_shape === 'text')}
-                onChange={(e) =>
-                  onUpdateLayer({ ...selectedLayer, glass: e.target.checked })
-                }
-              />
+            <label className="field">
+              <span>{t("Поворот виджета")} · {selectedLayer.rotation ?? 0}°</span>
+              <input type="range" min={-180} max={180} step={1}
+                value={selectedLayer.rotation ?? 0}
+                onChange={event => onUpdateLayer({ ...selectedLayer, rotation: event.target.valueAsNumber })} />
             </label>
 
             <button
@@ -667,37 +729,41 @@ export function Inspector({
         )}
       </div>
 
-      <div className="panel-section">
-        <h2 className="section-title">{t("Дисплей СЖО")}</h2>
-        <div className="field">
-          <label>
-            <span>{t("Яркость")}</span>
-            <span className="tabular">{theme.brightness}%</span>
-          </label>
-          <input
-            type="range"
-            min={10}
-            max={100}
-            value={theme.brightness}
-            onChange={(e) => onUpdateTheme({ brightness: Number(e.target.value) })}
-          />
-        </div>
-
-        <div className="field" style={{ marginBottom: 0 }}>
-          <label>{t("Поворот")}</label>
-          <div className="segmented">
-            {[0, 90, 180, 270].map((deg) => (
-              <button
-                key={deg}
-                className={`btn ${theme.rotation === deg ? 'active' : ''}`}
-                onClick={() => onUpdateTheme({ rotation: deg })}
-              >
-                {deg}°
-              </button>
-            ))}
+      {isBgSelected && (
+        <section className="panel-section">
+          <h2 className="section-title">{t("Дисплей СЖО")}</h2>
+          <div className="field">
+            <label htmlFor="display-brightness">
+              <span>{t("Яркость")}</span>
+              <span className="tabular">{theme.brightness}%</span>
+            </label>
+            <input
+              id="display-brightness"
+              type="range"
+              min={10}
+              max={100}
+              value={theme.brightness}
+              onChange={(e) => onUpdateTheme({ brightness: Number(e.target.value) })}
+            />
           </div>
-        </div>
-      </div>
+
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label id="display-rotation-label">{t("Поворот экрана")}</label>
+            <div className="segmented" role="group" aria-labelledby="display-rotation-label">
+              {[0, 90, 180, 270].map((deg) => (
+                <button
+                  key={deg}
+                  className={`btn ${theme.rotation === deg ? 'active' : ''}`}
+                  aria-pressed={theme.rotation === deg}
+                  onClick={() => onUpdateTheme({ rotation: deg })}
+                >
+                  {deg}°
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
     </aside>
   );
 }

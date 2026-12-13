@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -16,6 +17,7 @@ use crate::theme::{AppSettings, BackgroundSource, Theme, ThemeStore};
 pub struct AppState {
     pub store: Mutex<ThemeStore>,
     pub engine: Arc<Mutex<EngineSharedState>>,
+    pub explicit_quit: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,10 +38,14 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> AppResult<BootstrapSta
         .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
     let themes = store.list_themes()?;
 
-    let eng = state
+    let mut eng = state
         .engine
         .lock()
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
+    eng.render_dirty = true;
+    if let Some(thread) = &eng.display_thread {
+        thread.unpark();
+    }
 
     Ok(BootstrapState {
         themes,
@@ -132,35 +138,56 @@ pub fn delete_theme(theme_id: String, state: State<'_, AppState>) -> AppResult<V
 
 #[tauri::command]
 pub fn set_paused(paused: bool, state: State<'_, AppState>) -> AppResult<bool> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
     let mut eng = state
         .engine
         .lock()
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
     eng.paused = paused;
+    eng.settings.paused = paused;
     eng.render_dirty = true;
+    store.save_settings(&eng.settings)?;
     Ok(eng.paused)
 }
 
 #[tauri::command]
 pub fn set_screen_off(off: bool, state: State<'_, AppState>) -> AppResult<bool> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
     let mut eng = state
         .engine
         .lock()
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
     eng.screen_off = off;
+    eng.settings.screen_off = off;
     eng.render_dirty = true;
+    store.save_settings(&eng.settings)?;
     Ok(eng.screen_off)
 }
 
 #[tauri::command]
 pub fn step_frame(delta: i32, state: State<'_, AppState>) -> AppResult<()> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
     let mut eng = state
         .engine
         .lock()
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
+    let was_paused = eng.paused;
     eng.paused = true;
+    eng.settings.paused = true;
     eng.frame_step = eng.frame_step.saturating_add(delta);
     eng.render_dirty = true;
+    if !was_paused {
+        store.save_settings(&eng.settings)?;
+    }
     Ok(())
 }
 
@@ -213,8 +240,10 @@ pub fn update_settings(
         .lock()
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
     let mut settings = settings;
-    // The theme can change independently while the preferences dialog is open.
+    // Theme and playback/screen toggles can change independently while the preferences dialog is open.
     settings.active_theme_id = eng.active_theme.id.clone();
+    settings.screen_off = eng.screen_off;
+    settings.paused = eng.paused;
     let autolaunch = app.autolaunch();
     let set_autostart = |enabled| {
         if enabled {
@@ -287,6 +316,32 @@ pub fn import_trcc_theme(path: String, state: State<'_, AppState>) -> AppResult<
     store.save_settings(&eng.settings)?;
 
     Ok(theme)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> AppResult<crate::updater::UpdateInfo> {
+    tauri::async_runtime::spawn_blocking(crate::updater::check_for_updates)
+        .await
+        .map_err(|err| AppError::Theme(format!("Ошибка проверки обновлений: {err}")))?
+}
+
+#[tauri::command]
+pub async fn install_update(
+    download_url: String,
+    asset_name: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let url = download_url.clone();
+    let name = asset_name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::download_and_schedule_install(&url, name.as_deref())
+    })
+    .await
+    .map_err(|err| AppError::Theme(format!("Ошибка установки обновления: {err}")))??;
+    state.explicit_quit.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
 }
 
 fn imported_id(folder: &str, existing: &[Theme]) -> String {

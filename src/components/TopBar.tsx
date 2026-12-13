@@ -1,26 +1,30 @@
 import { useLocale } from "../lib/i18n";
-import { Power, Settings, ShieldAlert } from 'lucide-react';
-import type { DisplayStatus } from '../types';
+import { Download, Power, Settings } from 'lucide-react';
+import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
   themeName: string;
+  appVersion: string;
   screenOff: boolean;
-  cpuTempUnavailable: boolean;
   status: DisplayStatus;
+  updateInfo: UpdateInfo | null;
+  updating: boolean;
   onNameChange: (name: string) => void;
   onToggleScreenOff: () => void;
-  onEnableCpuSensors: () => void;
+  onInstallUpdate: () => void;
   onOpenSettings: () => void;
 }
 
 export function TopBar({
   themeName,
+  appVersion,
   screenOff,
-  cpuTempUnavailable,
   status,
+  updateInfo,
+  updating,
   onNameChange,
   onToggleScreenOff,
-  onEnableCpuSensors,
+  onInstallUpdate,
   onOpenSettings,
 }: TopBarProps) {
   const { t } = useLocale();
@@ -66,15 +70,30 @@ export function TopBar({
       </div>
 
       <div className="topbar-right">
-        {cpuTempUnavailable && (
+        {updateInfo?.update_available && (
           <button
             className="btn"
-            style={{ borderColor: 'rgba(255, 192, 72, 0.5)', color: 'var(--warn)' }}
-            onClick={onEnableCpuSensors}
-            title={t("Перезапустить от имени администратора для чтения температуры CPU")}
+            style={{
+              background: 'rgba(94, 227, 168, 0.16)',
+              borderColor: 'rgba(94, 227, 168, 0.5)',
+              color: '#74e2bd',
+            }}
+            disabled={updating}
+            onClick={updateInfo.download_url ? onInstallUpdate : onOpenSettings}
+            title={t("Обновить с GitHub")}
           >
-            <ShieldAlert size={14} /> {t("Включить CPU °C")} </button>
+            <Download size={14} />
+            {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
+          </button>
         )}
+        <button
+          className="btn tabular"
+          style={{ color: 'var(--text-2)', fontSize: 12, paddingInline: 10 }}
+          onClick={onOpenSettings}
+          title={t("Обновления (GitHub)")}
+        >
+          {updateInfo?.current_version ?? appVersion}
+        </button>
         <button className="btn btn-icon" onClick={onOpenSettings} title={t("Настройки")}>
           <Settings size={15} />
         </button>

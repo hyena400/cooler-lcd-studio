@@ -1,11 +1,17 @@
 import { useLocale, type Language } from "../lib/i18n";
-import { X } from 'lucide-react';
-import type { AppSettings, DisplayProfile, SensorSnapshot } from '../types';
+import { Download, RefreshCw, X } from 'lucide-react';
+import type { AppSettings, DisplayProfile, SensorSnapshot, UpdateInfo } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
   sensors: SensorSnapshot;
   profiles: DisplayProfile[];
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  updating: boolean;
+  updateStatus: string | null;
+  onCheckUpdates: () => void;
+  onInstallUpdate: () => void;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -14,6 +20,12 @@ export function SettingsModal({
   settings,
   sensors,
   profiles,
+  updateInfo,
+  checkingUpdate,
+  updating,
+  updateStatus,
+  onCheckUpdates,
+  onInstallUpdate,
   onSave,
   onClose,
 }: SettingsModalProps) {
@@ -96,6 +108,54 @@ export function SettingsModal({
             }
           />
         </label>
+
+        <label className="checkbox-row">
+          <span>{t("Проверять обновления при запуске")}</span>
+          <input
+            type="checkbox"
+            checked={settings.auto_check_updates ?? true}
+            onChange={(e) =>
+              onSave({ ...settings, auto_check_updates: e.target.checked })
+            }
+          />
+        </label>
+
+        <section>
+          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Обновления (GitHub)")}</h3>
+          <p className="quota-note" style={{ marginBottom: 8 }}>
+            hyena400/cooler-lcd-studio · {updateInfo?.current_version ?? 'v0.1.4'}
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              className="btn"
+              disabled={checkingUpdate || updating}
+              onClick={onCheckUpdates}
+            >
+              <RefreshCw size={13} />
+              {checkingUpdate ? t("Проверка…") : t("Проверить обновления")}
+            </button>
+            {updateInfo?.update_available && updateInfo.download_url && (
+              <button
+                className="btn"
+                style={{
+                  background: 'rgba(94, 227, 168, 0.16)',
+                  borderColor: 'rgba(94, 227, 168, 0.5)',
+                  color: '#74e2bd',
+                }}
+                disabled={updating}
+                onClick={onInstallUpdate}
+              >
+                <Download size={13} />
+                {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
+              </button>
+            )}
+          </div>
+          {updateStatus && (
+            <p className="quota-note" style={{ marginTop: 8 }}>
+              {updateStatus}
+            </p>
+          )}
+        </section>
 
         <section>
           <h3 className="section-title" style={{ marginTop: 16 }}>{t("AI Токены")}</h3>

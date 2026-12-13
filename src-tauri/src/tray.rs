@@ -35,15 +35,31 @@ pub fn setup_tray(
         .on_menu_event(move |app_handle, event| match event.id.as_ref() {
             "show" => show_or_recreate_main_window(app_handle),
             "toggle_screen" => {
-                if let Ok(mut eng) = engine.lock() {
+                let next_settings = engine.lock().ok().map(|mut eng| {
                     eng.screen_off = !eng.screen_off;
+                    eng.settings.screen_off = eng.screen_off;
                     eng.render_dirty = true;
+                    eng.settings.clone()
+                });
+                if let Some(settings) = next_settings {
+                    if let Ok(store) = app_handle.state::<crate::commands::AppState>().store.lock()
+                    {
+                        let _ = store.save_settings(&settings);
+                    }
                 }
             }
             "pause" => {
-                if let Ok(mut eng) = engine.lock() {
+                let next_settings = engine.lock().ok().map(|mut eng| {
                     eng.paused = !eng.paused;
+                    eng.settings.paused = eng.paused;
                     eng.render_dirty = true;
+                    eng.settings.clone()
+                });
+                if let Some(settings) = next_settings {
+                    if let Ok(store) = app_handle.state::<crate::commands::AppState>().store.lock()
+                    {
+                        let _ = store.save_settings(&settings);
+                    }
                 }
             }
             "quit" => {

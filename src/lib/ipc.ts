@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
+import { CLOCK_SENSOR_ID } from '../types';
 import type {
   Layer,
   AppSettings,
@@ -8,6 +9,7 @@ import type {
   PreviewPayload,
   SensorSnapshot,
   Theme,
+  UpdateInfo,
 } from '../types';
 
 export function isTauriRuntime(): boolean {
@@ -160,8 +162,20 @@ const DEMO_BOOTSTRAP: BootstrapState = {
 };
 
 export async function getBootstrapState(): Promise<BootstrapState> {
-  if (!isTauriRuntime()) return DEMO_BOOTSTRAP;
+  if (!isTauriRuntime()) return { ...DEMO_BOOTSTRAP, sensors: demoSensors() };
   return invoke<BootstrapState>('get_bootstrap_state');
+}
+
+function demoSensors(): SensorSnapshot {
+  const now = new Date();
+  const localTime = [now.getHours(), now.getMinutes(), now.getSeconds()];
+  return {
+    readings: [...DEMO_BOOTSTRAP.sensors.readings, {
+      id: CLOCK_SENSOR_ID, name: 'Время', category: 'system', unit: '',
+      value: localTime[0] * 3600 + localTime[1] * 60 + localTime[2],
+      display_text: localTime.map(n => String(n).padStart(2, '0')).join(':'),
+    }],
+  };
 }
 
 export async function previewLayers(themeId: string, layers: Layer[] | null): Promise<void> {
@@ -201,6 +215,26 @@ export async function relaunchAsAdmin(): Promise<void> {
 export async function updateSettings(settings: AppSettings): Promise<AppSettings> {
   if (!isTauriRuntime()) return settings;
   return invoke<AppSettings>('update_settings', { settings });
+}
+
+export async function checkForUpdates(): Promise<UpdateInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      current_version: 'v0.1.4',
+      latest_version: 'v0.1.4',
+      update_available: false,
+      release_url: 'https://github.com/hyena400/cooler-lcd-studio/releases',
+    };
+  }
+  return invoke<UpdateInfo>('check_for_updates');
+}
+
+export async function installUpdate(
+  downloadUrl: string,
+  assetName?: string | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>('install_update', { downloadUrl, assetName: assetName ?? null });
 }
 
 export async function importTrccTheme(path: string): Promise<Theme> {
@@ -248,6 +282,9 @@ export async function listenPreview(
 export async function listenSensors(
   cb: (snapshot: SensorSnapshot) => void,
 ): Promise<UnlistenFn> {
-  if (!isTauriRuntime()) return () => {};
+  if (!isTauriRuntime()) {
+    const timer = window.setInterval(() => cb(demoSensors()), 1000);
+    return () => window.clearInterval(timer);
+  }
   return listen<SensorSnapshot>('sensors-updated', (e) => cb(e.payload));
 }

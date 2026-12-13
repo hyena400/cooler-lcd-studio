@@ -1,5 +1,6 @@
 import { useLocale } from "./lib/i18n";
 import { useEffect, useRef, useState } from 'react';
+import pkg from '../package.json';
 import { fitLayer } from './lib/layerBounds';
 import { Inspector } from './components/Inspector';
 import { LayerSidebar } from './components/LayerSidebar';
@@ -8,16 +9,17 @@ import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import {
   applyTheme,
+  checkForUpdates,
   deleteTheme,
   previewLayers,
   getBootstrapState,
+  installUpdate,
   isTauriRuntime,
   importTrccTheme,
   listenPreview,
   listenSensors,
   pickMediaFile,
   pickTrccFile,
-  relaunchAsAdmin,
   setPaused,
   setScreenOff,
   stepFrame,
@@ -25,6 +27,7 @@ import {
 } from './lib/ipc';
 import {
   BACKGROUND_LAYER_ID,
+  CLOCK_SENSOR_ID,
   type AppSettings,
   type ContrastReport,
   type DisplayProfile,
@@ -34,6 +37,7 @@ import {
   type MediaTransform,
   type SensorSnapshot,
   type Theme,
+  type UpdateInfo,
 } from './types';
 
 export function App() {
@@ -67,6 +71,11 @@ export function App() {
   const [contrast, setContrast] = useState<ContrastReport[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const startupUpdateChecked = useRef(false);
 
   const [error, setError] = useState<string | null>(null);
   const savedTheme = useRef<Theme | null>(null);
@@ -145,6 +154,28 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!settings || startupUpdateChecked.current || settings.auto_check_updates === false || !isTauriRuntime()) {
+      return;
+    }
+    startupUpdateChecked.current = true;
+    const timer = window.setTimeout(() => {
+      checkForUpdates()
+        .then((info) => {
+          setUpdateInfo(info);
+          if (info.update_available) {
+            setUpdateStatus(
+              info.download_url
+                ? `${t("Доступна новая версия:")} ${info.latest_version}`
+                : `${t("Найдена версия")} ${info.latest_version} (${t("опубликуйте .exe в GitHub Releases")})`,
+            );
+          }
+        })
+        .catch(() => {});
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [settings, t]);
+
+  useEffect(() => {
     if (!draft || draggingLayer || themeToDelete || draft === savedTheme.current) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -188,31 +219,37 @@ export function App() {
     );
   };
 
-  const handleAddLayer = (kind: Layer['kind']) => {
+  const appendLayer = (layer: Layer) => {
+    const fitted = fitLayer(layer, status.width, status.height);
+    setDraft(prev => prev ? { ...prev, layers: [...prev.layers, fitted] } : prev);
+    setSelectedLayerId(layer.id);
+  };
+
+  const handleAddSensor = () => {
+    appendLayer({
+      kind: 'sensor_value',
+      id: `sensor_value-${Date.now()}`,
+      sensor_id: 'cpu.temp',
+      label: 'CPU',
+      x: Math.round(status.width / 2),
+      y: Math.round(status.height / 2),
+      font_size: 44,
+      font_family: 'segoe_ui',
+      font_weight: 700,
+      color: '#F4EFE6',
+      label_color: '#B4BDD0',
+      show_unit: true,
+      decimals: 0,
+      backdrop: false,
+    });
+  };
+
+  const handleAddLayer = (kind: 'text' | 'music' | 'clock') => {
     const id = `${kind}-${Date.now()}`;
     const cx = Math.round(status.width / 2);
     const cy = Math.round(status.height / 2);
     let layer: Layer;
     switch (kind) {
-      case 'sensor_value':
-        layer = {
-          kind: 'sensor_value',
-          id,
-          sensor_id: 'cpu.temp',
-          label: 'CPU',
-          x: cx,
-          y: cy,
-          font_size: 44,
-          font_family: 'segoe_ui',
-          font_weight: 700,
-          color: '#F4EFE6',
-          label_color: '#B4BDD0',
-          show_unit: true,
-          decimals: 0,
-          backdrop: false,
-          glass: true,
-        };
-        break;
       case 'text':
         layer = {
           kind: 'text',
@@ -225,45 +262,49 @@ export function App() {
           font_weight: 700,
           color: '#F4EFE6',
           backdrop: false,
-          glass: true,
         };
         break;
-      case 'ring_gauge':
+      case 'music': {
+        const existing = draft.layers.find(item => item.kind === 'music');
+        if (existing) {
+          setSelectedLayerId(existing.id);
+          return;
+        }
         layer = {
-          kind: 'ring_gauge',
+          kind: 'music',
           id,
-          sensor_id: 'cpu.load',
-          style: 'horseshoe',
+          x: cx,
+          y: Math.round(status.height * 0.63),
+          width: Math.min(290, Math.round(status.width * 0.75)),
+          font_size: Math.max(12, Math.min(23, Math.round(status.width / 18))),
+          font_family: 'segoe_ui',
+          font_weight: 700,
+          color: '#F3F6FC',
+          backdrop: true,
+          backdrop_opacity: 80,
+        };
+        break;
+      }
+      case 'clock':
+        layer = {
+          kind: 'sensor_value',
+          id,
+          sensor_id: CLOCK_SENSOR_ID,
+          label: '',
           x: cx,
           y: cy,
-          radius: 76,
-          thickness: 14,
-          min_value: 0,
-          max_value: 100,
-          color: '#7AD3FF',
-          track_color: '#FFFFFF24',
-          glass: true,
-        };
-        break;
-      case 'bar_gauge':
-        layer = {
-          kind: 'bar_gauge',
-          id,
-          sensor_id: 'ram.load',
-          x: Math.max(20, cx - 120),
-          y: cy,
-          width: 240,
-          height: 14,
-          min_value: 0,
-          max_value: 100,
-          color: '#5EE3A8',
-          track_color: '#FFFFFF24',
-          glass: true,
+          font_size: 36,
+          font_family: 'consolas',
+          font_weight: 700,
+          color: '#F4EFE6',
+          label_color: '#B4BDD0',
+          show_unit: false,
+          decimals: 0,
+          backdrop: false,
         };
         break;
     }
-    patchTheme({ layers: [...draft.layers, fitLayer(layer, status.width, status.height)] });
-    setSelectedLayerId(id);
+    appendLayer(layer);
   };
 
   const handleAddAiQuotaLayer = (service: 'chatgpt' | 'antigravity' | 'claude') => {
@@ -296,7 +337,6 @@ export function App() {
       show_unit: true,
       decimals: 0,
       backdrop: false,
-      glass: false,
       quota_shape: 'horseshoe',
       paired_quota: true,
       concentric_quota: true,
@@ -381,8 +421,42 @@ export function App() {
     setSettings(await updateSettings(next));
   };
 
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatus(null);
+    try {
+      const info = await checkForUpdates();
+      setUpdateInfo(info);
+      if (info.update_available) {
+        setUpdateStatus(
+          info.download_url
+            ? `${t("Доступна новая версия:")} ${info.latest_version}`
+            : `${t("Найдена версия")} ${info.latest_version} (${t("опубликуйте .exe в GitHub Releases")})`,
+        );
+      } else {
+        setUpdateStatus(`${t("Установлена последняя версия")} (${info.current_version})`);
+      }
+    } catch (reason) {
+      setUpdateStatus(String(reason));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.download_url) return;
+    setUpdating(true);
+    setUpdateStatus(t("Скачивание и установка обновления…"));
+    try {
+      await installUpdate(updateInfo.download_url, updateInfo.asset_name);
+    } catch (reason) {
+      setUpdating(false);
+      setUpdateStatus(String(reason));
+      reportError(reason);
+    }
+  };
+
   const selectedLayer = draft.layers.find((l) => l.id === selectedLayerId) ?? null;
-  const cpuTempVal = sensors.readings.find((r) => r.id === 'cpu.temp')?.value ?? 0;
 
   return (
     <div className="app-shell">
@@ -394,14 +468,14 @@ export function App() {
       )}
       <TopBar
         themeName={draft.name}
+        appVersion={`v${pkg.version}`}
         screenOff={Boolean(status.screen_off)}
-        cpuTempUnavailable={cpuTempVal <= 0}
         status={status}
+        updateInfo={updateInfo}
+        updating={updating}
         onNameChange={(name) => patchTheme({ name })}
         onToggleScreenOff={() => run(handleToggleScreenOff)}
-        onEnableCpuSensors={() => {
-          run(relaunchAsAdmin);
-        }}
+        onInstallUpdate={() => run(handleInstallUpdate)}
         onOpenSettings={() => setShowSettings(true)}
       />
 
@@ -416,6 +490,8 @@ export function App() {
           activeThemeId={draft.id}
           onSelectLayer={setSelectedLayerId}
           onAddLayer={handleAddLayer}
+          onAddSensor={handleAddSensor}
+          onToggleLayerLock={layer => handleUpdateLayer({ ...layer, locked: !layer.locked })}
           onAddAiQuotaLayer={handleAddAiQuotaLayer}
           onDeleteLayer={handleDeleteLayer}
           onSelectTheme={(t) => {
@@ -480,6 +556,12 @@ export function App() {
           settings={settings}
           sensors={sensors}
           profiles={profiles}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          updating={updating}
+          updateStatus={updateStatus}
+          onCheckUpdates={() => run(handleCheckUpdates)}
+          onInstallUpdate={() => run(handleInstallUpdate)}
           onSave={(value) => run(() => handleSaveSettings(value))}
           onClose={() => setShowSettings(false)}
         />

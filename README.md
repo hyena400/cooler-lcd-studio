@@ -81,8 +81,8 @@ npm run tauri build -- --bundles nsis
 
 ## Лицензия / License / 许可证
 
-Независимый проект на базе [Vitral](https://github.com/Ntropicsam/vitral), без связи с Thermalright. Лицензия [GPL-3.0](LICENSE). FFmpeg, Thermi, PawnIO и AI-клиенты устанавливаются отдельно. Дополнительный прямой способ чтения Ryzen требует установленного PawnIO и подписанного модуля AMDFamily17 из [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules/releases) рядом с исполняемым файлом.
+Оригинальный открытый проект на Rust + Tauri v2 + React, без связи с Thermalright. Лицензия [GPL-3.0](LICENSE).
 
-An independent project based on [Vitral](https://github.com/Ntropicsam/vitral), unaffiliated with Thermalright. Licensed under [GPL-3.0](LICENSE). FFmpeg, Thermi, PawnIO, and AI clients are installed separately. The optional direct Ryzen reader requires PawnIO and a signed AMDFamily17 module from [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules/releases) next to the executable.
+An original open-source Rust + Tauri v2 + React project, unaffiliated with Thermalright. Licensed under [GPL-3.0](LICENSE).
 
-本项目基于 [Vitral](https://github.com/Ntropicsam/vitral)，与 Thermalright 无隶属关系，采用 [GPL-3.0](LICENSE) 许可证。FFmpeg、Thermi、PawnIO 和 AI 客户端需要单独安装。可选的 Ryzen 直接读取功能需要安装 PawnIO，并将来自 [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules/releases) 的已签名 AMDFamily17 模块放在可执行文件旁。
+基于 Rust + Tauri v2 + React 构建的原创开源项目，与 Thermalright 无隶属关系。采用 [GPL-3.0](LICENSE) 许可证。

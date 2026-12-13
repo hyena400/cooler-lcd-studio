@@ -7,19 +7,24 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::device::catalog::{find_profile_by_id, resolve_profile, DisplayProfile};
 use crate::device::usb::UsbDisplay;
 use crate::device::DisplayTransport;
 use crate::media::decoder::{load_media, DecodedMedia};
-use crate::render::canvas::{compose_frame, encode_frame, measure_layers, panel_frame, LayerBoxes};
+use crate::render::canvas::{
+    compose_frame, compose_frame_with_overlay, encode_frame, measure_layers, panel_frame,
+    render_overlay, LayerBoxes,
+};
 use crate::render::contrast::{evaluate_region_contrast, parse_hex_color, ContrastReport};
-use crate::sensors::{SensorCollector, SensorSnapshot};
+use crate::sensors::{SensorCollector, SensorDemand, SensorSnapshot, CLOCK_SENSOR_ID};
 use crate::theme::{AppSettings, BackgroundSource, Layer, Theme};
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(500);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+const CLOCK_FRAME_INTERVAL: Duration = Duration::from_millis(125);
+const PREVIEW_EMIT_INTERVAL: Duration = Duration::from_millis(83);
 
 /// Live status emitted to the React editor.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,14 +71,16 @@ pub struct EngineSharedState {
 impl EngineSharedState {
     pub fn new(active_theme: Theme, settings: AppSettings) -> Self {
         let default_profile = resolve_profile(7, 2);
+        let paused = settings.paused;
+        let screen_off = settings.screen_off;
         Self {
             active_theme,
             preview_layers: None,
             preview_dirty: false,
             display_thread: None,
             settings,
-            paused: false,
-            screen_off: false,
+            paused,
+            screen_off,
             frame_step: 0,
             media_dirty: true,
             render_dirty: true,
@@ -84,8 +91,8 @@ impl EngineSharedState {
                 width: default_profile.width,
                 height: default_profile.height,
                 fps: 0.0,
-                paused: false,
-                screen_off: false,
+                paused,
+                screen_off,
                 fullscreen_throttled: false,
                 error: None,
             },
@@ -102,19 +109,48 @@ pub fn spawn_engine(
 ) -> mpsc::Receiver<()> {
     let (finished, shutdown_complete) = mpsc::channel();
     let sensor_stopping = Arc::clone(&stopping);
+    let sensors_ready = Arc::new(AtomicBool::new(false));
+    let sensors_ready_writer = Arc::clone(&sensors_ready);
     // Dedicated sensor polling thread so sysinfo/nvidia-smi/ai_quota.json never stalls USB frame delivery
     let sensor_app = app.clone();
     let sensor_shared = Arc::clone(&shared);
     std::thread::spawn(move || {
         let mut collector = SensorCollector::new(Some(quota_file_path));
+        let mut music = crate::sensors::music::MusicReader::start();
         while !sensor_stopping.load(Ordering::Acquire) {
             let started = Instant::now();
-            let snap = collector.sample();
+            let editor_open = sensor_app.get_webview_window("main").is_some();
+            let (show_music, demand) = sensor_shared
+                .lock()
+                .map(|state| {
+                    let layers = &state.active_theme.layers;
+                    let show_music = layers.iter().any(|layer| matches!(layer, Layer::Music { .. }));
+                    let has_ai = layers.iter().any(|layer| layer_sensor_prefix(layer, "ai."));
+                    let has_gpu = layers.iter().any(|layer| layer_sensor_prefix(layer, "gpu."));
+                    let has_disk = layers.iter().any(|layer| layer_sensor_prefix(layer, "disk."));
+                    (
+                        show_music,
+                        SensorDemand {
+                            need_gpu: editor_open || has_gpu,
+                            need_ai: has_ai,
+                            need_disk: editor_open || has_disk,
+                        },
+                    )
+                })
+                .unwrap_or((false, SensorDemand::all()));
+            let mut snap = collector.sample_with_demand(demand);
+            snap.music = music.sample(show_music);
             if let Ok(mut st) = sensor_shared.lock() {
                 st.latest_sensors = snap.clone();
                 st.render_dirty = true;
+                if let Some(thread) = &st.display_thread {
+                    thread.unpark();
+                }
             }
-            let _ = sensor_app.emit("sensors-updated", &snap);
+            sensors_ready_writer.store(true, Ordering::Release);
+            if editor_open {
+                let _ = sensor_app.emit("sensors-updated", &snap);
+            }
             std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
         }
     });
@@ -135,6 +171,11 @@ pub fn spawn_engine(
         let mut prev_screen_off = false;
         let mut previous_profile = None;
         let mut next_frame = Instant::now();
+        let mut next_clock_frame = next_frame;
+        let mut last_preview_emit = next_frame - PREVIEW_EMIT_INTERVAL;
+        let mut contrast_theme_signature: Option<(String, usize)> = None;
+        let mut cached_overlay: Option<(u32, u32, tiny_skia::Pixmap)> = None;
+        let started_at = Instant::now();
 
         loop {
             let tick_start = Instant::now();
@@ -221,6 +262,7 @@ pub fn spawn_engine(
                             Layer::SensorValue { sensor_id, .. }
                             | Layer::RingGauge { sensor_id, .. }
                             | Layer::BarGauge { sensor_id, .. } => !sensor_id.starts_with("ai."),
+                            Layer::Music { .. } => false,
                             _ => true,
                         });
                         let background = media.frames[frame_index].decode_rgba()?;
@@ -242,6 +284,8 @@ pub fn spawn_engine(
                 break;
             }
 
+            let editor_open = app.get_webview_window("main").is_some();
+
             // 3. Reload background media if theme background changed
             let bg_reloaded = media_dirty
                 || media.frames.is_empty()
@@ -255,9 +299,14 @@ pub fn spawn_engine(
                     theme.target_fps,
                 );
                 frame_index = 0;
-                cached_contrast = compute_theme_contrast(&theme, &media);
-            } else if render_dirty {
-                cached_contrast = compute_theme_contrast(&theme, &media);
+                contrast_theme_signature = None;
+            }
+            if editor_open {
+                let sig = (theme.id.clone(), theme.layers.len());
+                if bg_reloaded || preview_dirty || contrast_theme_signature.as_ref() != Some(&sig) {
+                    cached_contrast = compute_theme_contrast(&theme, &media);
+                    contrast_theme_signature = Some(sig);
+                }
             }
 
             // 4. Read latest sensors from dedicated background thread
@@ -269,6 +318,10 @@ pub fn spawn_engine(
             let fullscreen_throttled =
                 settings.throttle_on_fullscreen && is_fullscreen_app_active();
             let playing = !paused && !screen_off && media.is_animated() && !fullscreen_throttled;
+            let clock_fading = !screen_off && !fullscreen_throttled
+                && theme.layers.iter().any(|layer| {
+                    matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID)
+                });
             let should_advance = playing && !bg_reloaded && tick_start >= next_frame;
             if should_advance || frame_step != 0 {
                 let delta = if frame_step != 0 { frame_step } else { 1 };
@@ -281,12 +334,17 @@ pub fn spawn_engine(
             if preview_dirty || render_dirty || bg_reloaded {
                 boxes = measure_layers(&theme, &sensors, width, height);
             }
+            let clock_tick = clock_fading && tick_start >= next_clock_frame;
             let needs_redraw = should_advance
+                || clock_tick
                 || preview_dirty
                 || bg_reloaded
                 || render_dirty
                 || frame_step != 0
                 || last_encoded.is_none();
+            if (clock_tick || render_dirty || bg_reloaded) && clock_fading {
+                next_clock_frame = tick_start + CLOCK_FRAME_INTERVAL;
+            }
 
             if screen_off != prev_screen_off {
                 prev_screen_off = screen_off;
@@ -319,13 +377,6 @@ pub fn spawn_engine(
                             }
                         }
                         if render_dirty || last_encoded.is_none() {
-                            let preview_jpeg =
-                                if profile.format == crate::device::protocol::PixelFormat::Jpeg {
-                                    encoded.clone()
-                                } else {
-                                    encode_frame(&black, crate::device::protocol::PixelFormat::Jpeg)
-                                        .unwrap_or_default()
-                                };
                             let status = DisplayStatus {
                                 connected: transport.is_some(),
                                 model_name: profile.name.clone(),
@@ -344,17 +395,27 @@ pub fn spawn_engine(
                             if let Ok(mut st) = shared.lock() {
                                 st.latest_status = status.clone();
                             }
-                            let payload = PreviewPayload {
-                                boxes: boxes.clone(),
-                                media_error: media_error.clone(),
-                                jpeg_base64: base64::engine::general_purpose::STANDARD
-                                    .encode(&preview_jpeg),
-                                frame_index,
-                                total_frames: media.frames.len().max(1),
-                                contrast: Vec::new(),
-                                status,
-                            };
-                            let _ = app.emit("preview-frame", &payload);
+                            if editor_open {
+                                let preview_jpeg =
+                                    if profile.format == crate::device::protocol::PixelFormat::Jpeg {
+                                        encoded.clone()
+                                    } else {
+                                        encode_frame(&black, crate::device::protocol::PixelFormat::Jpeg)
+                                            .unwrap_or_default()
+                                    };
+                                let payload = PreviewPayload {
+                                    boxes: boxes.clone(),
+                                    media_error: media_error.clone(),
+                                    jpeg_base64: base64::engine::general_purpose::STANDARD
+                                        .encode(&preview_jpeg),
+                                    frame_index,
+                                    total_frames: media.frames.len().max(1),
+                                    contrast: Vec::new(),
+                                    status,
+                                };
+                                let _ = app.emit("preview-frame", &payload);
+                                last_preview_emit = Instant::now();
+                            }
                         }
                         last_encoded = Some(encoded);
                     }
@@ -364,10 +425,36 @@ pub fn spawn_engine(
             }
 
             if needs_redraw {
+                // Avoid flashing zeroed/uninitialized sensors on the very first frame after startup
+                if last_encoded.is_none()
+                    && !sensors_ready.load(Ordering::Acquire)
+                    && started_at.elapsed() < Duration::from_millis(1800)
+                {
+                    std::thread::park_timeout(Duration::from_millis(25));
+                    continue;
+                }
+                let overlay_stale = render_dirty
+                    || preview_dirty
+                    || bg_reloaded
+                    || clock_tick
+                    || cached_overlay
+                        .as_ref()
+                        .is_none_or(|(ow, oh, _)| *ow != width || *oh != height);
+                if overlay_stale {
+                    cached_overlay = render_overlay(width, height, &theme, &sensors)
+                        .ok()
+                        .map(|pixmap| (width, height, pixmap));
+                }
                 let idx = frame_index % media.frames.len();
                 let current_bg = &media.frames[idx];
                 if let Ok(bg_rgba) = current_bg.decode_rgba() {
-                    if let Ok(composed) = compose_frame(&bg_rgba, width, height, &theme, &sensors) {
+                    let composed = match &cached_overlay {
+                        Some((_, _, overlay)) => {
+                            compose_frame_with_overlay(&bg_rgba, width, height, &theme, overlay)
+                        }
+                        None => compose_frame(&bg_rgba, width, height, &theme, &sensors),
+                    };
+                    if let Ok(composed) = composed {
                         if let Ok(encoded) =
                             encode_frame(&panel_frame(&composed, rotation), profile.format)
                         {
@@ -381,23 +468,13 @@ pub fn spawn_engine(
                                 }
                             }
 
-                            // Emit JPEG preview to editor (if format was RGB565, encode preview as JPEG)
-                            let preview_jpeg = if rotation == 0
-                                && profile.format == crate::device::protocol::PixelFormat::Jpeg
-                            {
-                                encoded.clone()
+                            let effective_fps = if playing {
+                                theme.target_fps as f32
+                            } else if clock_fading {
+                                CLOCK_FRAME_INTERVAL.as_secs_f32().recip()
                             } else {
-                                encode_frame(&composed, crate::device::protocol::PixelFormat::Jpeg)
-                                    .unwrap_or_default()
+                                1.0
                             };
-
-                            let contrast = cached_contrast.clone();
-                            let effective_fps =
-                                if paused || fullscreen_throttled || !media.is_animated() {
-                                    1.0
-                                } else {
-                                    theme.target_fps as f32
-                                };
 
                             let status = DisplayStatus {
                                 connected: transport.is_some(),
@@ -419,17 +496,37 @@ pub fn spawn_engine(
                                 st.latest_status = status.clone();
                             }
 
-                            let payload = PreviewPayload {
-                                boxes: boxes.clone(),
-                                media_error: media_error.clone(),
-                                jpeg_base64: base64::engine::general_purpose::STANDARD
-                                    .encode(&preview_jpeg),
-                                frame_index,
-                                total_frames: media.frames.len(),
-                                contrast,
-                                status,
-                            };
-                            let _ = app.emit("preview-frame", &payload);
+                            let should_emit_preview = editor_open
+                                && (preview_dirty
+                                    || bg_reloaded
+                                    || frame_step != 0
+                                    || last_preview_emit.elapsed() >= PREVIEW_EMIT_INTERVAL);
+                            if should_emit_preview {
+                                // Emit JPEG preview to editor (if format was RGB565, encode preview as JPEG)
+                                let preview_jpeg = if rotation == 0
+                                    && profile.format == crate::device::protocol::PixelFormat::Jpeg
+                                {
+                                    encoded.clone()
+                                } else {
+                                    encode_frame(
+                                        &composed,
+                                        crate::device::protocol::PixelFormat::Jpeg,
+                                    )
+                                    .unwrap_or_default()
+                                };
+                                let payload = PreviewPayload {
+                                    boxes: boxes.clone(),
+                                    media_error: media_error.clone(),
+                                    jpeg_base64: base64::engine::general_purpose::STANDARD
+                                        .encode(&preview_jpeg),
+                                    frame_index,
+                                    total_frames: media.frames.len(),
+                                    contrast: cached_contrast.clone(),
+                                    status,
+                                };
+                                let _ = app.emit("preview-frame", &payload);
+                                last_preview_emit = Instant::now();
+                            }
                             last_encoded = Some(encoded);
                         }
                     }
@@ -448,11 +545,15 @@ pub fn spawn_engine(
 
             // Sleep according to animation frame duration or snappy 35ms idle poll for instant UI drag feedback
             let idle = Duration::from_millis(35);
-            let frame_delay = if playing {
+            let mut frame_delay = if playing {
                 next_frame.saturating_duration_since(tick_start).min(idle)
             } else {
                 idle
             };
+            if clock_fading {
+                frame_delay =
+                    frame_delay.min(next_clock_frame.saturating_duration_since(tick_start));
+            }
 
             if let Some(remaining) = frame_delay.checked_sub(tick_start.elapsed()) {
                 std::thread::park_timeout(remaining);
@@ -461,6 +562,15 @@ pub fn spawn_engine(
         let _ = finished.send(());
     });
     shutdown_complete
+}
+
+fn layer_sensor_prefix(layer: &Layer, prefix: &str) -> bool {
+    match layer {
+        Layer::SensorValue { sensor_id, .. }
+        | Layer::RingGauge { sensor_id, .. }
+        | Layer::BarGauge { sensor_id, .. } => sensor_id.starts_with(prefix),
+        _ => false,
+    }
 }
 
 fn shifted_index(current: usize, delta: i32, count: usize) -> usize {

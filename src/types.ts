@@ -4,10 +4,19 @@ export type BackgroundSource =
   | { kind: 'trcc_zt'; path: string };
 
 export type GaugeStyle = 'horseshoe' | 'circle' | 'semi';
+export type SensorShape = 'value' | 'bar' | GaugeStyle;
+
+export const SENSOR_SHAPES = [
+  ['value', 'Число'],
+  ['circle', 'Кольцо'],
+  ['horseshoe', 'Подкова'],
+  ['semi', 'Полукруг'],
+  ['bar', 'Шкала'],
+] as const satisfies readonly (readonly [SensorShape, string])[];
 
 export type QuotaShape = 'card' | 'ring' | 'horseshoe' | 'bar' | 'text';
 
-export type Layer =
+export type Layer = { locked?: boolean; rotation?: number } & (
   | {
       kind: 'sensor_value';
       id: string;
@@ -22,8 +31,11 @@ export type Layer =
       label_color: string;
       show_unit: boolean;
       decimals: number;
+      clock_show_seconds?: boolean;
       quota_shape?: QuotaShape;
       show_percent?: boolean;
+      show_weekly_percent?: boolean;
+      weekly_percent_font_size?: number | null;
       show_timer?: boolean;
       paired_quota?: boolean;
       concentric_quota?: boolean;
@@ -35,7 +47,6 @@ export type Layer =
       backdrop: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
-      glass?: boolean;
     }
   | {
       kind: 'text';
@@ -50,7 +61,6 @@ export type Layer =
       backdrop: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
-      glass?: boolean;
     }
   | {
       kind: 'ring_gauge';
@@ -73,7 +83,20 @@ export type Layer =
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
-      glass?: boolean;
+    }
+  | {
+      kind: 'music';
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      font_size: number;
+      font_family?: string;
+      font_weight?: number;
+      color: string;
+      backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
     }
   | {
       kind: 'bar_gauge';
@@ -90,10 +113,12 @@ export type Layer =
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
-      glass?: boolean;
-    };
+    });
 
 export const BACKGROUND_LAYER_ID = '__background__';
+export const CLOCK_SENSOR_ID = 'system.time';
+
+export type SensorLayer = Extract<Layer, { sensor_id: string }>;
 
 export type BackgroundFit = 'contain' | 'cover' | 'stretch';
 
@@ -121,6 +146,19 @@ export interface AppSettings {
   minimize_to_tray: boolean;
   throttle_on_fullscreen: boolean;
   autostart: boolean;
+  screen_off?: boolean;
+  paused?: boolean;
+  auto_check_updates?: boolean;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  download_url?: string | null;
+  asset_name?: string | null;
+  notes?: string | null;
 }
 
 export interface DisplayProfile {
@@ -145,6 +183,7 @@ export interface SensorReading {
 
 export interface SensorSnapshot {
   readings: SensorReading[];
+  music?: { title: string; artist: string; source: string; position: number; duration?: number | null } | null;
   quota_from_file?: boolean;
   quota_error?: string | null;
 }

@@ -1,6 +1,6 @@
 # Cooler LCD Studio
 
-[Русский](#русский) · [English](#english) · [简体中文](#简体中文)
+[Русский](#русский) · [English](#english) · [简体中文](#简体中文) · [Сторонние проекты / Third-party projects / 第三方项目](#third-party-projects)
 
 ## Русский
 
@@ -78,6 +78,27 @@ npm run tauri build -- --bundles nsis
 | Установщик | NSIS installer | NSIS 安装程序 | `src-tauri/target/release/bundle/nsis/` |
 | Режим разработки | Desktop development | 桌面开发模式 | `npm run tauri dev` |
 | Предпросмотр без USB | Browser preview without USB | 不连接 USB 的浏览器预览 | `npm run dev` |
+
+<a id="third-party-projects"></a>
+
+## Сторонние проекты / Third-party projects / 第三方项目
+
+| Проект / Project / 项目 | Русский | English | 简体中文 |
+| --- | --- | --- | --- |
+| [Thermi](https://github.com/claudiopi/thermi) и [PawnIO](https://github.com/namazso/PawnIO) | Служба датчиков и драйвер для чтения температуры CPU. | Sensor service and driver for CPU temperature readings. | 用于读取 CPU 温度的传感器服务和驱动程序。 |
+| [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) и [HWiNFO](https://www.hwinfo.com/) | Альтернативные источники температуры CPU, если уже установлены и предоставляют показания через WMI или общую память. | Alternative CPU temperature sources when installed and exposing readings through WMI or shared memory. | 已安装且通过 WMI 或共享内存提供读数时，可作为 CPU 温度的备用来源。 |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) · [Сборки Windows / Windows builds / Windows 构建](https://github.com/GyanD/codexffmpeg/releases) | Декодирование видеофонов и определение параметров файлов через FFmpeg и FFprobe. | Video background decoding and file metadata via FFmpeg and FFprobe. | 通过 FFmpeg 和 FFprobe 解码视频背景并读取文件参数。 |
+| [CPython](https://github.com/python/cpython) · [Windows](https://www.python.org/downloads/windows/) | Среда выполнения скрипта обновления AI-лимитов. | Runtime for the AI quota sync script. | AI 额度同步脚本的运行环境。 |
+| [Tauri](https://github.com/tauri-apps/tauri) и [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) | Приложение Windows и среда для отрисовки его интерфейса. | Windows desktop application framework and interface runtime. | Windows 桌面应用框架和界面运行环境。 |
+| [nusb](https://github.com/kevinmehall/nusb) | Обмен данными с LCD по USB. | USB communication with the LCD. | 与 LCD 屏幕进行 USB 通信。 |
+| [React](https://github.com/react/react), [Vite](https://github.com/vitejs/vite), [Lucide](https://github.com/lucide-icons/lucide) | Интерфейс, сборка фронтенда и иконки. | Interface, frontend build tooling, and icons. | 应用界面、前端构建工具和图标。 |
+| [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/) | Температура и показатели видеокарт NVIDIA при наличии утилиты. | Temperature and other NVIDIA GPU metrics when the utility is available. | 工具可用时读取 NVIDIA 显卡温度和其他指标。 |
+
+Точные источники загрузки компонентов указаны в [скрипте установщика](scripts/install-runtime.ps1). Списки библиотек и их версий зафиксированы в [Cargo.lock](src-tauri/Cargo.lock) и [package-lock.json](package-lock.json).
+
+Component download sources are recorded in the [installer script](scripts/install-runtime.ps1). Library dependencies and their versions are listed in [Cargo.lock](src-tauri/Cargo.lock) and [package-lock.json](package-lock.json).
+
+组件下载地址见[安装脚本](scripts/install-runtime.ps1)。库依赖及其版本记录在 [Cargo.lock](src-tauri/Cargo.lock) 和 [package-lock.json](package-lock.json) 中。
 
 ## Лицензия / License / 许可证
 

@@ -177,7 +177,7 @@ fn load_trcc_zt(path: &Path) -> AppResult<DecodedMedia> {
 }
 
 fn probe_video_dimensions(path: &Path) -> Option<(u32, u32)> {
-    let mut cmd = Command::new("ffprobe");
+    let mut cmd = ffmpeg_command("ffprobe");
     cmd.args([
         "-v",
         "error",
@@ -220,7 +220,7 @@ fn load_video_ffmpeg(
     };
 
     let vf = format!("fps={fps},scale={out_w}:{out_h}");
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = ffmpeg_command("ffmpeg");
     cmd.args([
         "-v",
         "error",
@@ -246,7 +246,7 @@ fn load_video_ffmpeg(
     }
     let output = cmd.output().map_err(|e| {
         AppError::Media(format!(
-            "failed to run ffmpeg (ensure ffmpeg is installed and on PATH): {e}"
+            "failed to run ffmpeg (repair the installation or put ffmpeg on PATH): {e}"
         ))
     })?;
 
@@ -272,6 +272,15 @@ fn load_video_ffmpeg(
         .collect();
 
     Ok(DecodedMedia { frames })
+}
+
+fn ffmpeg_command(tool: &str) -> Command {
+    #[cfg(windows)]
+    if let Some(executable) = crate::installed_file(format!("cooler-lcd-runtime/ffmpeg/{tool}.exe"))
+    {
+        return Command::new(executable);
+    }
+    Command::new(tool)
 }
 
 /// Splits a concatenated FFmpeg MJPEG stream into individual SOI (`FF D8`)..EOI (`FF D9`) JPEGs.

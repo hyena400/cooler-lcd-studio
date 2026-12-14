@@ -178,23 +178,32 @@ export function translate(language: Language, message: string, values?: Record<s
 const Locale = createContext({
   language: 'ru' as Language,
   setLanguage: (_language: Language) => {},
+  setDefaultLanguage: (_language: Language) => {},
 });
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
-  const [language, setLanguage] = useState<Language>(() => {
+  const [language, setCurrentLanguage] = useState<Language>(() => {
     const saved = localStorage.getItem(LANGUAGE_KEY);
     return saved === 'en' || saved === 'zh-CN' ? saved : 'ru';
   });
 
   useEffect(() => {
-    localStorage.setItem(LANGUAGE_KEY, language);
     document.documentElement.lang = language;
   }, [language]);
 
-  return <Locale.Provider value={{ language, setLanguage }}>{children}</Locale.Provider>;
+  function setLanguage(next: Language) {
+    localStorage.setItem(LANGUAGE_KEY, next);
+    setCurrentLanguage(next);
+  }
+
+  function setDefaultLanguage(next: Language) {
+    if (localStorage.getItem(LANGUAGE_KEY) === null) setLanguage(next);
+  }
+
+  return <Locale.Provider value={{ language, setLanguage, setDefaultLanguage }}>{children}</Locale.Provider>;
 }
 
 export function useLocale() {
-  const { language, setLanguage } = useContext(Locale);
-  return { language, setLanguage, t: (message: string, values?: Record<string, string>) => translate(language, message, values) };
+  const { language, setLanguage, setDefaultLanguage } = useContext(Locale);
+  return { language, setLanguage, setDefaultLanguage, t: (message: string, values?: Record<string, string>) => translate(language, message, values) };
 }

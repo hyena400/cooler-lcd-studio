@@ -7,9 +7,16 @@ pub mod media;
 mod quota_sync;
 pub mod render;
 pub mod sensors;
+mod session;
 pub mod theme;
 pub mod tray;
 pub mod updater;
+
+pub(crate) fn installed_file(path: impl AsRef<std::path::Path>) -> Option<std::path::PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let file = executable.parent()?.join(path);
+    file.is_file().then_some(file)
+}
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,6 +100,15 @@ pub fn run() {
                 Arc::clone(&stopping_for_setup),
                 Arc::clone(&engine_shared),
             );
+            app.manage(AppState {
+                store: Mutex::new(store),
+                engine: Arc::clone(&engine_shared),
+                explicit_quit: Arc::clone(&explicit_quit),
+            });
+
+            #[cfg(windows)]
+            session::watch(app.handle().clone(), Arc::clone(&stopping_for_setup));
+
             let finished = spawn_engine(
                 app.handle().clone(),
                 Arc::clone(&engine_shared),
@@ -102,12 +118,6 @@ pub fn run() {
             *lcd_shutdown_for_setup
                 .lock()
                 .expect("display shutdown lock") = Some(finished);
-
-            app.manage(AppState {
-                store: Mutex::new(store),
-                engine: Arc::clone(&engine_shared),
-                explicit_quit: Arc::clone(&explicit_quit),
-            });
 
             if !std::env::args_os().any(|arg| arg == "--minimized") {
                 let cfg = &app.config().app.windows[0];
@@ -137,12 +147,13 @@ pub fn run() {
     app.run(move |_app_handle, event| {
         if matches!(event, RunEvent::Exit) {
             stopping.store(true, Ordering::Release);
-            if let Some(finished) = lcd_shutdown.lock().ok().and_then(|mut slot| slot.take()) {
+            let finished = lcd_shutdown.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(finished) = finished.filter(|_| !session::is_ending()) {
                 let _ = finished.recv_timeout(std::time::Duration::from_secs(3));
             }
         }
         if let RunEvent::ExitRequested { api, code, .. } = event {
-            if code.is_some() || quit_for_run.load(Ordering::SeqCst) {
+            if code.is_some() || quit_for_run.load(Ordering::SeqCst) || session::is_ending() {
                 return;
             }
             let stay_in_tray = engine_for_run

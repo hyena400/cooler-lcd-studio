@@ -40,9 +40,20 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 fn is_allowed_download_url(url: &str) -> bool {
-    url.starts_with(&format!(
-        "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/"
-    )) || url.starts_with("https://objects.githubusercontent.com/")
+    let Ok(url) = tauri::Url::parse(url) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return false;
+    }
+    let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
+    matches!(parts.as_slice(), [GITHUB_OWNER, GITHUB_REPO, "releases", "download", tag, asset]
+        if !tag.is_empty() && (asset.to_ascii_lowercase().ends_with(".exe") || asset.to_ascii_lowercase().ends_with(".msi")))
 }
 
 #[derive(Deserialize)]
@@ -114,8 +125,9 @@ try {{
     }
 
     let raw_text = String::from_utf8_lossy(&output.stdout);
-    let parsed: RawCheckResult = serde_json::from_str(raw_text.trim().trim_start_matches('\u{feff}'))
-        .map_err(|err| AppError::Theme(format!("Ошибка разбора ответа GitHub: {err}")))?;
+    let parsed: RawCheckResult =
+        serde_json::from_str(raw_text.trim().trim_start_matches('\u{feff}'))
+            .map_err(|err| AppError::Theme(format!("Ошибка разбора ответа GitHub: {err}")))?;
 
     let latest_version = parsed
         .latest_version
@@ -153,7 +165,11 @@ pub fn check_for_updates() -> AppResult<UpdateInfo> {
 
 /// Downloads the release asset and schedules atomic self-replacement + relaunch.
 #[cfg(windows)]
-pub fn download_and_schedule_install(download_url: &str, asset_name: Option<&str>) -> AppResult<()> {
+pub fn download_and_schedule_install(
+    download_url: &str,
+    asset_name: Option<&str>,
+) -> AppResult<()> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -165,8 +181,7 @@ pub fn download_and_schedule_install(download_url: &str, asset_name: Option<&str
         ));
     }
 
-    let is_msi = asset_name
-        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".msi"))
+    let is_msi = asset_name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".msi"))
         || download_url.to_ascii_lowercase().ends_with(".msi");
     let is_installer = is_msi
         || asset_name.is_some_and(|n| {
@@ -201,8 +216,18 @@ Invoke-WebRequest -Uri $env:UPD_URL -OutFile $env:UPD_OUT -Headers $headers -Use
         )));
     }
 
-    let bytes = std::fs::read(&staged_path)?;
-    if bytes.len() < 100_000 || (!is_msi && !bytes.starts_with(b"MZ")) {
+    let mut magic = [0; 8];
+    let valid = std::fs::File::open(&staged_path).is_ok_and(|mut file| {
+        file.metadata()
+            .is_ok_and(|metadata| metadata.len() >= 100_000)
+            && file.read_exact(&mut magic).is_ok()
+            && if is_msi {
+                magic == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
+            } else {
+                magic.starts_with(b"MZ")
+            }
+    });
+    if !valid {
         let _ = std::fs::remove_file(&staged_path);
         return Err(AppError::Theme(
             "Скачанный файл обновления повреждён или не является исполняемым файлом Windows".into(),
@@ -224,6 +249,7 @@ Invoke-WebRequest -Uri $env:UPD_URL -OutFile $env:UPD_OUT -Headers $headers -Use
     let current_exe = std::env::current_exe()?;
     let pid = std::process::id();
     let apply_script = r#"
+$ErrorActionPreference = 'Stop'
 $pidToWait = [int]$env:UPD_PID
 $src = $env:UPD_SRC
 $dst = $env:UPD_DST
@@ -232,17 +258,17 @@ for ($i = 0; $i -lt 50; $i++) {
     if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 200
 }
+if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { exit 1 }
 try {
-    if (Test-Path $bak) { Remove-Item $bak -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $dst) { Move-Item $dst $bak -Force }
-    Move-Item $src $dst -Force
-    Remove-Item $bak -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $dst -Destination $bak -Force
+    Move-Item -LiteralPath $src -Destination $dst -Force
+    Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
 } catch {
-    if ((Test-Path $bak) -and -not (Test-Path $dst)) {
-        Move-Item $bak $dst -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $bak) -and -not (Test-Path -LiteralPath $dst)) {
+        Move-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue
     }
 }
-if (Test-Path $dst) {
+if (Test-Path -LiteralPath $dst) {
     Start-Process -FilePath $dst
 }
 "#;
@@ -289,5 +315,11 @@ mod tests {
             "https://github.com/hyena400/cooler-lcd-studio/releases/download/v0.1.5/Cooler.LCD.Studio.exe"
         ));
         assert!(!is_allowed_download_url("https://evil.example.com/app.exe"));
+        assert!(!is_allowed_download_url(
+            "https://objects.githubusercontent.com/other.exe"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/hyena400/cooler-lcd-studio/releases/download/v0.1.5/readme.txt"
+        ));
     }
 }

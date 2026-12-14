@@ -32,7 +32,7 @@ impl Playback {
 mod platform {
     use super::*;
     use std::sync::mpsc::{self, Receiver, SyncSender};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use image::{imageops::FilterType, ImageReader};
     use windows::Media::Control::{
@@ -53,7 +53,7 @@ mod platform {
     }
 
     impl MusicReader {
-        pub fn start() -> Self {
+        pub fn start(resume_on_launch: bool) -> Self {
             let (send_request, requests) = mpsc::sync_channel(1);
             let (results, result) = mpsc::sync_channel(1);
             std::thread::spawn(move || {
@@ -63,11 +63,13 @@ mod platform {
                 }
                 let mut manager = None;
                 let mut cover_cache = None;
+                let mut resume_until =
+                    resume_on_launch.then(|| Instant::now() + Duration::from_secs(8));
                 while requests.recv().is_ok() {
                     if manager.is_none() {
                         manager = Manager::RequestAsync().and_then(|op| op.join()).ok();
                     }
-                    let snapshot = match manager
+                    let mut snapshot = match manager
                         .as_ref()
                         .map(|mgr| read_playing(mgr, &mut cover_cache))
                     {
@@ -78,6 +80,16 @@ mod platform {
                         }
                         None => None,
                     };
+                    if snapshot.is_some() {
+                        resume_until = None;
+                    } else if resume_until.is_some_and(|until| Instant::now() < until) {
+                        if let Some(manager) = &manager {
+                            if resume_current_music(manager) {
+                                resume_until = None;
+                                snapshot = read_playing(manager, &mut cover_cache).ok().flatten();
+                            }
+                        }
+                    }
                     if results.send(snapshot).is_err() {
                         break;
                     }
@@ -118,19 +130,12 @@ mod platform {
 
     fn friendly_app_name(app_id: &str) -> String {
         let trimmed = app_id.trim();
-        let tail = trimmed
-            .rsplit(['\\', '/', '!'])
-            .next()
-            .unwrap_or(trimmed);
+        let tail = trimmed.rsplit(['\\', '/', '!']).next().unwrap_or(trimmed);
         let without_ext = tail
             .strip_suffix(".exe")
             .or_else(|| tail.strip_suffix(".EXE"))
             .unwrap_or(tail);
-        let name = without_ext
-            .split('_')
-            .next()
-            .unwrap_or(without_ext)
-            .trim();
+        let name = without_ext.split('_').next().unwrap_or(without_ext).trim();
         if name.is_empty() {
             "Audio".to_string()
         } else {
@@ -150,10 +155,7 @@ mod platform {
             || (id.contains("яндекс") && id.contains("музык"))
         {
             Some(Source::YandexMusic)
-        } else if id.contains("applemusic")
-            || id.contains("apple.music")
-            || id.contains("itunes")
-        {
+        } else if id.contains("applemusic") || id.contains("apple.music") || id.contains("itunes") {
             Some(Source::AppleMusic)
         } else if [
             "chrome",
@@ -177,6 +179,65 @@ mod platform {
         } else {
             Some(Source::Other(friendly_app_name(app_id)))
         }
+    }
+
+    fn resume_current_music(manager: &Manager) -> bool {
+        let Some((session, info, source)) = manager.GetCurrentSession().ok().and_then(|session| {
+            let info = session.GetPlaybackInfo().ok()?;
+            let source = media_source(&session.SourceAppUserModelId().ok()?.to_string_lossy())?;
+            Some((session, info, source))
+        }) else {
+            return false;
+        };
+        if !matches!(info.PlaybackStatus(), Ok(Status::Paused | Status::Stopped))
+            || !info
+                .Controls()
+                .is_ok_and(|controls| controls.IsPlayEnabled().unwrap_or(false))
+        {
+            return false;
+        }
+        let Some(media) = session
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| op.join().ok())
+        else {
+            return false;
+        };
+        let info_type = info
+            .PlaybackType()
+            .ok()
+            .and_then(|value| value.Value().ok());
+        let media_type = media
+            .PlaybackType()
+            .ok()
+            .and_then(|value| value.Value().ok());
+        let has_artist = media
+            .Artist()
+            .is_ok_and(|artist| !artist.to_string_lossy().trim().is_empty());
+        if !is_resumable_audio(&source, [info_type, media_type], has_artist)
+            || !media
+                .Title()
+                .is_ok_and(|title| !title.to_string_lossy().trim().is_empty())
+        {
+            return false;
+        }
+        // Make at most one play request per launch, even if the player declines it.
+        let _ = session.TryPlayAsync().and_then(|op| op.join());
+        true
+    }
+
+    fn is_resumable_audio(
+        source: &Source,
+        types: [Option<MediaPlaybackType>; 2],
+        has_artist: bool,
+    ) -> bool {
+        !types.contains(&Some(MediaPlaybackType::Video))
+            && (types.contains(&Some(MediaPlaybackType::Music))
+                || matches!(
+                    source,
+                    Source::Spotify | Source::YandexMusic | Source::AppleMusic
+                )
+                || matches!(source, Source::Browser) && has_artist)
     }
 
     struct CoverCache {
@@ -379,6 +440,23 @@ mod platform {
 
     #[cfg(test)]
     #[test]
+    fn resumes_music_without_starting_video_sessions() {
+        assert!(is_resumable_audio(
+            &Source::YandexMusic,
+            [None, None],
+            false
+        ));
+        assert!(is_resumable_audio(&Source::Browser, [None, None], true));
+        assert!(!is_resumable_audio(&Source::Browser, [None, None], false));
+        assert!(!is_resumable_audio(
+            &Source::Browser,
+            [Some(MediaPlaybackType::Video), None],
+            true
+        ));
+    }
+
+    #[cfg(test)]
+    #[test]
     fn recognizes_supported_media_sources() {
         assert_eq!(
             media_source("SpotifyAB.SpotifyMusic_foo!Spotify"),
@@ -388,15 +466,9 @@ mod platform {
             media_source("ru.yandex.desktop.music"),
             Some(Source::YandexMusic)
         );
-        assert_eq!(
-            media_source("Яндекс Музыка.exe"),
-            Some(Source::YandexMusic)
-        );
+        assert_eq!(media_source("Яндекс Музыка.exe"), Some(Source::YandexMusic));
         assert_eq!(media_source("Chrome"), Some(Source::Browser));
-        assert_eq!(
-            media_source("AIMP.exe"),
-            Some(Source::Other("AIMP".into()))
-        );
+        assert_eq!(media_source("AIMP.exe"), Some(Source::Other("AIMP".into())));
         assert_eq!(media_source(""), None);
     }
 }
@@ -409,7 +481,7 @@ pub struct MusicReader;
 
 #[cfg(not(windows))]
 impl MusicReader {
-    pub fn start() -> Self {
+    pub fn start(_resume_on_launch: bool) -> Self {
         Self
     }
     pub fn sample(&mut self, _enabled: bool) -> Option<Playback> {

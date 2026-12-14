@@ -41,7 +41,7 @@ import {
 } from './types';
 
 export function App() {
-  const { t } = useLocale();
+  const { t, setDefaultLanguage } = useLocale();
   const [themeToDelete, setThemeToDelete] = useState<Theme | null>(null);
   const [deletingTheme, setDeletingTheme] = useState(false);
   const deleteDialog = useRef<HTMLDialogElement>(null);
@@ -99,6 +99,7 @@ export function App() {
 
     getBootstrapState().then((boot) => {
       if (disposed) return;
+      if (boot.installer_language) setDefaultLanguage(boot.installer_language);
       savedTheme.current = boot.active_theme;
       setThemes(boot.themes);
       setDraft(boot.active_theme);
@@ -157,8 +158,8 @@ export function App() {
     if (!settings || startupUpdateChecked.current || settings.auto_check_updates === false || !isTauriRuntime()) {
       return;
     }
-    startupUpdateChecked.current = true;
     const timer = window.setTimeout(() => {
+      startupUpdateChecked.current = true;
       checkForUpdates()
         .then((info) => {
           setUpdateInfo(info);

@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::time::Duration;
 
 use nusb::transfer::RequestBuffer;
@@ -12,6 +13,33 @@ use crate::device::DisplayTransport;
 use crate::error::{AppError, AppResult};
 
 const USB_IO_TIMEOUT: Duration = Duration::from_secs(2);
+const USB_PAUSED_MESSAGE: &str = "USB I/O paused for a Windows power or session transition";
+
+fn check_session() -> AppResult<()> {
+    if crate::session::io_paused() {
+        Err(AppError::Device(USB_PAUSED_MESSAGE.into()))
+    } else {
+        Ok(())
+    }
+}
+
+fn transfer_until<F: Future>(
+    rt: &Runtime,
+    timeout: Duration,
+    timeout_message: &str,
+    submit: impl FnOnce() -> F,
+) -> AppResult<F::Output> {
+    check_session()?;
+    rt.block_on(async {
+        tokio::select! {
+            biased;
+            _ = crate::session::wait_until_io_paused() => Err(AppError::Device(USB_PAUSED_MESSAGE.into())),
+            result = tokio::time::timeout(timeout, async { submit().await }) => {
+                result.map_err(|_| AppError::Device(timeout_message.into()))
+            }
+        }
+    })
+}
 
 /// Direct WinUSB/libusb transport for Thermalright `87AD:70DB` screens using `nusb`.
 pub struct UsbDisplay {
@@ -24,6 +52,7 @@ pub struct UsbDisplay {
 impl UsbDisplay {
     /// Discovers and opens the first connected `87AD:70DB` screen and performs handshake.
     pub fn open_first() -> AppResult<Self> {
+        check_session()?;
         let rt = Builder::new_current_thread()
             .enable_time()
             .build()
@@ -39,6 +68,7 @@ impl UsbDisplay {
                 AppError::NotFound("Thermalright LCD (87AD:70DB) not connected".into())
             })?;
 
+        check_session()?;
         let device = dev_info.open().map_err(|e| {
             AppError::Device(format!(
                 "cannot open Thermalright LCD (is TRCC still running?): {e}"
@@ -51,7 +81,33 @@ impl UsbDisplay {
             ))
         })?;
 
-        let handshake = Self::perform_handshake(&rt, &interface)?;
+        let handshake = match Self::perform_handshake(&rt, &interface, 1) {
+            Ok(info) => info,
+            Err(error) => {
+                check_session()?;
+                // If a previous process was terminated mid-frame, the ChiZhu controller may still
+                // be waiting for remaining payload bytes of that frame. Send a small flush + ZLP
+                // to return the firmware to command mode, then retry handshake.
+                let flush = vec![0u8; BULK_CHUNK_SIZE];
+                for payload in std::iter::repeat_n(flush, 4).chain(std::iter::once(Vec::new())) {
+                    let completion = transfer_until(
+                        &rt,
+                        Duration::from_millis(250),
+                        "LCD recovery write timed out",
+                        || interface.bulk_out(EP_OUT, payload),
+                    );
+                    if !completion.is_ok_and(|transfer| transfer.status.is_ok()) {
+                        tracing::debug!("LCD recovery write did not complete: {error}");
+                        break;
+                    }
+                }
+                check_session()?;
+                let _ = interface.clear_halt(EP_OUT);
+                let _ = interface.clear_halt(EP_IN);
+                std::thread::sleep(Duration::from_millis(150));
+                Self::perform_handshake(&rt, &interface, 3)?
+            }
+        };
         let profile = resolve_profile(handshake.pm, handshake.sub);
 
         Ok(Self {
@@ -62,32 +118,49 @@ impl UsbDisplay {
         })
     }
 
-    fn perform_handshake(rt: &Runtime, interface: &nusb::Interface) -> AppResult<HandshakeInfo> {
+    fn perform_handshake(
+        rt: &Runtime,
+        interface: &nusb::Interface,
+        attempts: u32,
+    ) -> AppResult<HandshakeInfo> {
         let mut last_err = AppError::Device("handshake failed".into());
-        for _ in 0..3 {
+        for attempt in 0..attempts {
+            check_session()?;
+            if attempt > 0 {
+                let _ = interface.clear_halt(EP_OUT);
+                let _ = interface.clear_halt(EP_IN);
+                std::thread::sleep(Duration::from_millis(120));
+            }
             let req = build_handshake_packet().to_vec();
-            let out_completion = rt.block_on(async {
-                tokio::time::timeout(USB_IO_TIMEOUT, interface.bulk_out(EP_OUT, req))
-                    .await
-                    .map_err(|_| AppError::Device("handshake write timed out".into()))
-            })?;
+            let out_res = transfer_until(rt, USB_IO_TIMEOUT, "handshake write timed out", || {
+                interface.bulk_out(EP_OUT, req)
+            });
+            let out_completion = match out_res {
+                Ok(c) => c,
+                Err(err) => {
+                    last_err = err;
+                    continue;
+                }
+            };
+            if let Err(e) = out_completion.status {
+                last_err = AppError::Device(format!("handshake bulk_out failed: {e}"));
+                continue;
+            }
 
-            out_completion
-                .status
-                .map_err(|e| AppError::Device(format!("handshake bulk_out failed: {e}")))?;
-
-            let in_completion = rt.block_on(async {
-                tokio::time::timeout(
-                    USB_IO_TIMEOUT,
-                    interface.bulk_in(EP_IN, RequestBuffer::new(MAX_HANDSHAKE_RESP_LEN)),
-                )
-                .await
-                .map_err(|_| AppError::Device("handshake read timed out".into()))
-            })?;
-
-            in_completion
-                .status
-                .map_err(|e| AppError::Device(format!("handshake bulk_in failed: {e}")))?;
+            let in_res = transfer_until(rt, USB_IO_TIMEOUT, "handshake read timed out", || {
+                interface.bulk_in(EP_IN, RequestBuffer::new(MAX_HANDSHAKE_RESP_LEN))
+            });
+            let in_completion = match in_res {
+                Ok(c) => c,
+                Err(err) => {
+                    last_err = err;
+                    continue;
+                }
+            };
+            if let Err(e) = in_completion.status {
+                last_err = AppError::Device(format!("handshake bulk_in failed: {e}"));
+                continue;
+            }
 
             match parse_handshake_response(&in_completion.data) {
                 Ok(info) => return Ok(info),
@@ -100,14 +173,10 @@ impl UsbDisplay {
     fn write_bulk_all(&self, data: &[u8]) -> AppResult<()> {
         for chunk in data.chunks(BULK_CHUNK_SIZE) {
             let expected = chunk.len();
-            let completion = self.rt.block_on(async {
-                tokio::time::timeout(
-                    USB_IO_TIMEOUT,
-                    self.interface.bulk_out(EP_OUT, chunk.to_vec()),
-                )
-                .await
-                .map_err(|_| AppError::Device("frame write timed out".into()))
-            })?;
+            let completion =
+                transfer_until(&self.rt, USB_IO_TIMEOUT, "frame write timed out", || {
+                    self.interface.bulk_out(EP_OUT, chunk.to_vec())
+                })?;
 
             completion
                 .status
@@ -125,10 +194,8 @@ impl UsbDisplay {
     }
 
     fn send_zlp(&self) -> AppResult<()> {
-        let completion = self.rt.block_on(async {
-            tokio::time::timeout(USB_IO_TIMEOUT, self.interface.bulk_out(EP_OUT, Vec::new()))
-                .await
-                .map_err(|_| AppError::Device("ZLP write timed out".into()))
+        let completion = transfer_until(&self.rt, USB_IO_TIMEOUT, "ZLP write timed out", || {
+            self.interface.bulk_out(EP_OUT, Vec::new())
         })?;
         completion
             .status
@@ -160,4 +227,12 @@ impl DisplayTransport for UsbDisplay {
         let pkt = build_backlight_packet(level);
         self.write_bulk_all(&pkt)
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires physical 87AD:70DB LCD attached"]
+fn test_usb_open_diag() {
+    let display = UsbDisplay::open_first().expect("could not connect to the physical LCD");
+    eprintln!("USB_OK: {:?} {:?}", display.handshake, display.profile);
 }

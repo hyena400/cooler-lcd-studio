@@ -1,5 +1,6 @@
 pub mod music;
 pub mod pawnio;
+pub mod pdh;
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{Components, Disks, ProcessesToUpdate, System};
 
 use crate::sensors::pawnio::PawnIoAmdTemp;
+use crate::sensors::pdh::TaskManagerCounters;
 
 pub(crate) const CLOCK_SENSOR_ID: &str = "system.time";
 
@@ -120,6 +122,8 @@ pub struct SensorCollector {
     components: Components,
     disks: Disks,
     pawnio: Option<PawnIoAmdTemp>,
+    pdh: Option<TaskManagerCounters>,
+    nvidia: NvidiaReader,
     cpu_external_temp: Option<(std::time::Instant, Option<f32>)>,
     cpu_external_updates: Option<std::sync::mpsc::Receiver<(std::time::Instant, Option<f32>)>>,
     quota_file_path: Option<PathBuf>,
@@ -135,11 +139,14 @@ impl SensorCollector {
         let components = Components::new_with_refreshed_list();
         let disks = Disks::new_with_refreshed_list();
         let pawnio = PawnIoAmdTemp::try_open();
+        let pdh = TaskManagerCounters::try_open();
         Self {
             sys,
             components,
             disks,
             pawnio,
+            pdh,
+            nvidia: NvidiaReader::start(),
             cpu_external_temp: None,
             cpu_external_updates: None,
             quota_file_path,
@@ -186,15 +193,19 @@ impl SensorCollector {
         if demand.need_ai {
             self.sys.refresh_processes(ProcessesToUpdate::All, true);
         }
-        self.components.refresh(true);
         if demand.need_disk {
             self.disks.refresh(true);
         }
 
         let mut readings = Vec::new();
 
-        // CPU usage & frequency
-        let cpu_load = self.sys.global_cpu_usage();
+        // CPU & GPU utilization (match Windows 11 Task Manager PDH counters)
+        let (pdh_cpu, pdh_gpu) = self
+            .pdh
+            .as_ref()
+            .map(|counter| counter.sample(demand.need_gpu))
+            .unwrap_or((None, None));
+        let cpu_load = pdh_cpu.unwrap_or_else(|| self.sys.global_cpu_usage());
         readings.push(SensorReading {
             id: "cpu.load".into(),
             name: "CPU Load".into(),
@@ -236,6 +247,7 @@ impl SensorCollector {
                     .and_then(|(_, temperature)| temperature)
             })
             .or_else(|| {
+                self.components.refresh(true);
                 self.components
                     .iter()
                     .filter(|c| {
@@ -285,12 +297,13 @@ impl SensorCollector {
             display_text: None,
         });
 
-        // NVIDIA GPU metrics via nvidia-smi (skip spawning when no GPU layer is active and editor is closed)
-        let (gpu_temp, gpu_load, gpu_mem_pct) = if demand.need_gpu {
-            query_nvidia_smi().unwrap_or((0.0, 0.0, 0.0))
+        // NVIDIA GPU temperature & VRAM via nvidia-smi; prefer Task Manager PDH GPU % for load
+        let (gpu_temp, nv_gpu_load, gpu_mem_pct) = if demand.need_gpu {
+            self.nvidia.sample().unwrap_or((0.0, 0.0, 0.0))
         } else {
             (0.0, 0.0, 0.0)
         };
+        let gpu_load = pdh_gpu.unwrap_or(nv_gpu_load);
         readings.push(SensorReading {
             id: "gpu.temp".into(),
             name: "GPU Temp".into(),
@@ -392,7 +405,42 @@ impl Default for SensorCollector {
     }
 }
 
-fn query_nvidia_smi() -> Option<(f32, f32, f32)> {
+type GpuMetrics = (f32, f32, f32);
+
+struct NvidiaReader {
+    request: std::sync::mpsc::SyncSender<()>,
+    result: std::sync::mpsc::Receiver<Option<GpuMetrics>>,
+    latest: Option<GpuMetrics>,
+}
+
+impl NvidiaReader {
+    fn start() -> Self {
+        let (request, requests) = std::sync::mpsc::sync_channel(1);
+        let (results, result) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while requests.recv().is_ok() {
+                if results.send(query_nvidia_smi()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            request,
+            result,
+            latest: None,
+        }
+    }
+
+    fn sample(&mut self) -> Option<GpuMetrics> {
+        for result in self.result.try_iter() {
+            self.latest = result;
+        }
+        let _ = self.request.try_send(());
+        self.latest
+    }
+}
+
+fn query_nvidia_smi() -> Option<GpuMetrics> {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args([
         "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total",
@@ -404,12 +452,7 @@ fn query_nvidia_smi() -> Option<(f32, f32, f32)> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd.output().ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
+    let output = capture_sensor_output(&mut cmd, std::time::Duration::from_secs(2))?;
     let line = String::from_utf8_lossy(&output.stdout);
     let first = line.lines().next()?;
     let parts: Vec<f32> = first
@@ -423,6 +466,37 @@ fn query_nvidia_smi() -> Option<(f32, f32, f32)> {
     } else {
         None
     }
+}
+
+fn capture_sensor_output(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+) -> Option<std::process::Output> {
+    if crate::session::io_paused() {
+        return None;
+    }
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline && !crate::session::io_paused() => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+
+    output.status.success().then_some(output)
 }
 
 /// Reads CPU temperature (Tctl/Tdie or Package) directly from HWiNFO64 Shared Memory (`Global\HWiNFO_SENS_SM2`).
@@ -530,7 +604,7 @@ fn spawn_cpu_temperature_reader() -> std::sync::mpsc::Receiver<(std::time::Insta
         if sender.send((std::time::Instant::now(), value)).is_err() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(650));
     });
     receiver
 }
@@ -541,18 +615,45 @@ fn query_thermi_cpu_temp() -> Option<f32> {
 
     let root = PathBuf::from(std::env::var_os("ProgramFiles")?);
     let cli = root.join("thermi").join("thermi-cli.exe");
-    if !cli.is_file() {
+    if !cli.is_file() || crate::session::io_paused() || !thermi_service_running() {
         return None;
     }
-    let output = Command::new(cli)
+    let mut command = Command::new(cli);
+    command
         .args(["read", "cpu.temperature"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
+        .creation_flags(0x0800_0000);
+    let output = capture_sensor_output(&mut command, std::time::Duration::from_secs(2))?;
     parse_thermi_cpu_temp(&output.stdout)
+}
+
+#[cfg(windows)]
+fn thermi_service_running() -> bool {
+    use std::ptr::null;
+    use windows_sys::Win32::System::Services::{
+        CloseServiceHandle, OpenSCManagerA, OpenServiceA, QueryServiceStatus, SC_MANAGER_CONNECT,
+        SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATUS,
+    };
+    // Query only: asking for a temperature must never start or restart the Windows service.
+    unsafe {
+        let manager = OpenSCManagerA(null(), null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return false;
+        }
+        let service = OpenServiceA(
+            manager,
+            c"thermi-sensors".as_ptr().cast(),
+            SERVICE_QUERY_STATUS,
+        );
+        let mut status: SERVICE_STATUS = std::mem::zeroed();
+        let running = !service.is_null()
+            && QueryServiceStatus(service, &mut status) != 0
+            && status.dwCurrentState == SERVICE_RUNNING;
+        if !service.is_null() {
+            CloseServiceHandle(service);
+        }
+        CloseServiceHandle(manager);
+        running
+    }
 }
 
 #[cfg(windows)]
@@ -607,10 +708,7 @@ if ($cpuZone) { [Console]::WriteLine(($cpuZone.CurrentTemperature / 10.0) - 273.
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW);
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
+    let output = capture_sensor_output(&mut cmd, std::time::Duration::from_secs(4))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let val = text.trim().replace(',', ".").parse::<f32>().ok()?;
     if val > 1.0 && val < 130.0 {
@@ -633,11 +731,62 @@ fn active_providers(sys: &System) -> Vec<String> {
             .processes()
             .values()
             .any(|p| p.name().to_string_lossy().eq_ignore_ascii_case(&exe))
+            && (name != "chatgpt" || chatgpt_has_window(sys))
         {
             providers.push(name.to_string());
         }
     }
     providers
+}
+
+#[cfg(windows)]
+fn chatgpt_has_window(sys: &System) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    struct Probe<'a> {
+        system: &'a System,
+        found: bool,
+    }
+    unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> BOOL {
+        // EnumWindows calls this synchronously while Probe is alive.
+        let probe = unsafe { &mut *(context as *mut Probe<'_>) };
+        let mut process_id = 0;
+        if unsafe { IsWindowVisible(window) } != 0 {
+            unsafe {
+                GetWindowThreadProcessId(window, &mut process_id);
+            }
+            if probe
+                .system
+                .process(sysinfo::Pid::from_u32(process_id))
+                .is_some_and(|process| {
+                    process
+                        .name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case("chatgpt.exe")
+                })
+            {
+                probe.found = true;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut probe = Probe {
+        system: sys,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(inspect), (&mut probe as *mut Probe<'_>) as LPARAM);
+    }
+    probe.found
+}
+
+#[cfg(not(windows))]
+fn chatgpt_has_window(_sys: &System) -> bool {
+    true
 }
 
 fn append_quota_readings(

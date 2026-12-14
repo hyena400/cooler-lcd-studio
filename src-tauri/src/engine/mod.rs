@@ -116,30 +116,48 @@ pub fn spawn_engine(
     let sensor_shared = Arc::clone(&shared);
     std::thread::spawn(move || {
         let mut collector = SensorCollector::new(Some(quota_file_path));
-        let mut music = crate::sensors::music::MusicReader::start();
+        let resume_music = sensor_shared.lock().is_ok_and(|state| {
+            state
+                .active_theme
+                .layers
+                .iter()
+                .any(|layer| matches!(layer, Layer::Music { .. }))
+        });
+        let mut music = crate::sensors::music::MusicReader::start(resume_music);
         while !sensor_stopping.load(Ordering::Acquire) {
+            if crate::session::io_paused() {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             let started = Instant::now();
             let editor_open = sensor_app.get_webview_window("main").is_some();
             let (show_music, demand) = sensor_shared
                 .lock()
                 .map(|state| {
                     let layers = &state.active_theme.layers;
-                    let show_music = layers.iter().any(|layer| matches!(layer, Layer::Music { .. }));
+                    let show_music = layers
+                        .iter()
+                        .any(|layer| matches!(layer, Layer::Music { .. }));
                     let has_ai = layers.iter().any(|layer| layer_sensor_prefix(layer, "ai."));
-                    let has_gpu = layers.iter().any(|layer| layer_sensor_prefix(layer, "gpu."));
-                    let has_disk = layers.iter().any(|layer| layer_sensor_prefix(layer, "disk."));
+                    let has_gpu = layers
+                        .iter()
+                        .any(|layer| layer_sensor_prefix(layer, "gpu."));
+                    let has_disk = layers
+                        .iter()
+                        .any(|layer| layer_sensor_prefix(layer, "disk."));
                     (
                         show_music,
                         SensorDemand {
-                            need_gpu: editor_open || has_gpu,
+                            need_gpu: editor_open || (has_gpu && !state.screen_off),
                             need_ai: has_ai,
                             need_disk: editor_open || has_disk,
                         },
                     )
                 })
                 .unwrap_or((false, SensorDemand::all()));
+            let playback = music.sample(show_music);
             let mut snap = collector.sample_with_demand(demand);
-            snap.music = music.sample(show_music);
+            snap.music = playback;
             if let Ok(mut st) = sensor_shared.lock() {
                 st.latest_sensors = snap.clone();
                 st.render_dirty = true;
@@ -178,19 +196,47 @@ pub fn spawn_engine(
         let started_at = Instant::now();
 
         loop {
+            if crate::session::io_paused() {
+                if transport.take().is_some() {
+                    last_encoded = None;
+                    last_reconnect = Instant::now() - RECONNECT_INTERVAL;
+                }
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_millis(35));
+                continue;
+            }
             let tick_start = Instant::now();
 
             // 1. Try connecting to USB LCD if disconnected
-            if transport.is_none() && last_reconnect.elapsed() >= RECONNECT_INTERVAL {
+            if !stopping.load(Ordering::Acquire)
+                && transport.is_none()
+                && last_reconnect.elapsed() >= RECONNECT_INTERVAL
+            {
                 last_reconnect = Instant::now();
                 match UsbDisplay::open_first() {
                     Ok(disp) => {
+                        let detected_id = disp.profile().id.clone();
                         tracing::info!(
                             "Connected Thermalright LCD: {} ({}x{})",
                             disp.profile().name,
                             disp.profile().width,
                             disp.profile().height
                         );
+                        let app_state = app.state::<crate::commands::AppState>();
+                        // Keep the same lock order as commands that save application settings.
+                        if let (Ok(store), Ok(mut state)) = (app_state.store.lock(), shared.lock())
+                        {
+                            if state.settings.last_profile_id.as_deref()
+                                != Some(detected_id.as_str())
+                            {
+                                state.settings.last_profile_id = Some(detected_id);
+                                if let Err(error) = store.save_settings(&state.settings) {
+                                    tracing::warn!("Could not save LCD profile: {error}");
+                                }
+                            }
+                        }
                         transport = Some(Box::new(disp));
                     }
                     Err(err) => {
@@ -239,12 +285,18 @@ pub fn spawn_engine(
                 Err(_) => break,
             };
 
-            // Determine active display profile (manual override or detected hardware)
+            // Determine active display profile (manual override, live hardware, last detected, or fallback)
             let profile: DisplayProfile = settings
                 .model_override_id
                 .as_deref()
                 .and_then(find_profile_by_id)
                 .or_else(|| transport.as_ref().map(|t| t.profile().clone()))
+                .or_else(|| {
+                    settings
+                        .last_profile_id
+                        .as_deref()
+                        .and_then(find_profile_by_id)
+                })
                 .unwrap_or_else(|| resolve_profile(7, 2));
 
             let rotation = (theme.rotation % 360 + profile.default_rotation % 360) % 360;
@@ -255,7 +307,10 @@ pub fn spawn_engine(
             };
 
             if stopping.load(Ordering::Acquire) {
-                if let Some(display) = transport.as_mut().filter(|_| !screen_off) {
+                if let Some(display) = transport
+                    .as_mut()
+                    .filter(|_| !screen_off && !crate::session::io_paused())
+                {
                     let result = (|| {
                         let mut final_theme = theme;
                         final_theme.layers.retain(|layer| match layer {
@@ -396,13 +451,14 @@ pub fn spawn_engine(
                                 st.latest_status = status.clone();
                             }
                             if editor_open {
-                                let preview_jpeg =
-                                    if profile.format == crate::device::protocol::PixelFormat::Jpeg {
-                                        encoded.clone()
-                                    } else {
-                                        encode_frame(&black, crate::device::protocol::PixelFormat::Jpeg)
-                                            .unwrap_or_default()
-                                    };
+                                let preview_jpeg = if profile.format
+                                    == crate::device::protocol::PixelFormat::Jpeg
+                                {
+                                    encoded.clone()
+                                } else {
+                                    encode_frame(&black, crate::device::protocol::PixelFormat::Jpeg)
+                                        .unwrap_or_default()
+                                };
                                 let payload = PreviewPayload {
                                     boxes: boxes.clone(),
                                     media_error: media_error.clone(),
@@ -461,7 +517,9 @@ pub fn spawn_engine(
                             // Send to USB LCD if connected
                             if let Some(disp) = transport.as_mut() {
                                 if let Err(err) = disp.send_encoded_frame(&profile, &encoded) {
-                                    tracing::warn!("USB send failed, disconnecting: {err}");
+                                    if !crate::session::io_paused() {
+                                        tracing::warn!("USB send failed, disconnecting: {err}");
+                                    }
                                     transport = None;
                                 } else {
                                     last_send = Instant::now();
@@ -535,7 +593,9 @@ pub fn spawn_engine(
                 // Keepalive: re-send last encoded frame so firmware never falls back to logo
                 if let (Some(disp), Some(encoded)) = (transport.as_mut(), last_encoded.as_ref()) {
                     if let Err(err) = disp.send_encoded_frame(&profile, encoded) {
-                        tracing::warn!("Keepalive failed, disconnecting: {err}");
+                        if !crate::session::io_paused() {
+                            tracing::warn!("Keepalive failed, disconnecting: {err}");
+                        }
                         transport = None;
                     } else {
                         last_send = Instant::now();

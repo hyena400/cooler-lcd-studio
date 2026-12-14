@@ -30,6 +30,11 @@ pub fn spawn(
         let mut worker: Option<(QuotaJob, std::process::Child)> = None;
         let mut previous = Vec::new();
         while !stopping.load(Ordering::Acquire) {
+            if crate::session::io_paused() {
+                worker = None;
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             let Ok(state) = engine.lock() else { return };
             let has_ai_layer = state.active_theme.layers.iter().any(|layer| match layer {
                 crate::theme::Layer::SensorValue { sensor_id, .. }
@@ -67,6 +72,9 @@ pub fn spawn(
 }
 
 fn find_python() -> Option<PathBuf> {
+    if let Some(executable) = crate::installed_file("cooler-lcd-runtime/python/python.exe") {
+        return Some(executable);
+    }
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs/Python");
     if let Some(executable) = std::fs::read_dir(root)
         .ok()

@@ -177,8 +177,8 @@ impl TextColorLut {
 
     fn blend(&self, background: u8, foreground_linear: f32, alpha: f32) -> u8 {
         let background_linear = self.linear[background as usize];
-        let linear = (background_linear + (foreground_linear - background_linear) * alpha)
-            .clamp(0.0, 1.0);
+        let linear =
+            (background_linear + (foreground_linear - background_linear) * alpha).clamp(0.0, 1.0);
         self.srgb[(linear * LINEAR_STEPS as f32).round() as usize]
     }
 }

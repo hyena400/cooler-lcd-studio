@@ -14,7 +14,7 @@
 2. Подключите LCD по USB и полностью закройте Thermalright TRCC, чтобы он освободил экран.
 3. Откройте Cooler LCD Studio, выберите фон и добавьте виджеты. Темы сохраняются локально. В настройках слоя можно включить подложку на весь виджет и выбрать её цвет и прозрачность. Язык меняется в **Настройках → Язык интерфейса**.
 
-Поддерживаются Windows 10 и 11 x64 с WebView2. Изображения и GIF открываются сразу. Для видео нужен FFmpeg в `PATH`. Для температуры CPU можно использовать службу [Thermi](https://github.com/claudiopi/thermi), общую память HWiNFO или WMI LibreHardwareMonitor. Для автоматических AI-лимитов нужны Python 3 и соответствующие клиенты с активным входом в аккаунт. Лимиты обновляются только для запущенных клиентов.
+Поддерживаются Windows 10 и 11 x64. Скачайте установщик из GitHub Releases, выберите русский, английский или упрощённый китайский и пройдите установку с подключением к интернету. Установщик подготовит WebView2, FFmpeg и Python. Для температуры CPU подтвердите запрос Windows на установку службы [Thermi](https://github.com/claudiopi/thermi) и оставьте включённым компонент PawnIO в её мастере. Для автоматических AI-лимитов войдите в соответствующие клиенты. Лимиты обновляются только для запущенных клиентов.
 
 Темы и настройки хранятся в `%APPDATA%\com.thermalright.lcd.controller`. Личные темы, значения лимитов и данные входа не входят в поставку. Текущие сборки Windows не подписаны.
 
@@ -34,7 +34,7 @@ Tested on the **Thermalright Mjolnir Vision**, **320×240**, USB ID **87AD:70DB*
 2. Connect the LCD over USB and quit Thermalright TRCC completely so it releases the display.
 3. Open Cooler LCD Studio, choose a background, and add widgets. Themes are saved locally. Layer settings let you enable a full-widget backdrop and choose its color and transparency. Switch languages under **Settings → Interface language**.
 
-Requires Windows 10 or 11 x64 with WebView2. Images and GIFs work out of the box. Video backgrounds require FFmpeg on `PATH`. CPU temperature can come from the [Thermi sensor service](https://github.com/claudiopi/thermi), HWiNFO shared memory, or LibreHardwareMonitor WMI. Automatic AI quotas require Python 3 and the appropriate signed-in clients. Quotas refresh only for clients that are running.
+Requires Windows 10 or 11 x64. Download the installer from GitHub Releases, choose English, Russian, or Simplified Chinese, and complete setup with an internet connection. Setup prepares WebView2, FFmpeg, and Python. For CPU temperature, approve the Windows prompt to install the [Thermi sensor service](https://github.com/claudiopi/thermi) and leave PawnIO selected in its installer. Sign in to the corresponding clients to enable automatic AI quota readings. Quotas refresh only while those clients are running.
 
 Themes and settings are stored under `%APPDATA%\com.thermalright.lcd.controller`. The app distribution excludes personal themes, quota data, and credentials. Current Windows builds are unsigned.
 
@@ -54,7 +54,7 @@ Install Node.js 20 or newer, Rust with the MSVC toolchain, Visual Studio Build T
 2. 通过 USB 连接 LCD，完全退出 Thermalright TRCC，确保屏幕未被占用。
 3. 打开 Cooler LCD Studio，选择背景并添加小组件。主题保存在本机。可在图层设置中启用覆盖整个小组件的底板并调整颜色和透明度。可在 **设置 → 界面语言** 中切换语言。
 
-支持安装了 WebView2 的 Windows 10 和 11 x64。图片和 GIF 可直接使用。视频背景需要将 FFmpeg 添加到 `PATH`。CPU 温度可通过 [Thermi 传感器服务](https://github.com/claudiopi/thermi)、HWiNFO 共享内存或 LibreHardwareMonitor WMI 读取。自动读取 AI 额度需要 Python 3 和已登录的相应客户端，且只更新正在运行的客户端。
+支持 Windows 10 和 11 x64。请从 GitHub Releases 下载安装程序，选择简体中文、英语或俄语，并联网完成安装。安装程序会准备 WebView2、FFmpeg 和 Python。若要读取 CPU 温度，请在 Windows 提示时允许安装 [Thermi 传感器服务](https://github.com/claudiopi/thermi)，并保留安装程序中的 PawnIO 选项。请登录相应客户端以自动读取 AI 额度。应用仅更新正在运行的客户端的额度。
 
 主题和设置保存在 `%APPDATA%\com.thermalright.lcd.controller`。发行包中不包含个人主题、额度数据或登录凭据。当前 Windows 构建未进行数字签名。
 

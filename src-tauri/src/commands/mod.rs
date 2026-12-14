@@ -28,6 +28,7 @@ pub struct BootstrapState {
     pub profiles: Vec<DisplayProfile>,
     pub sensors: SensorSnapshot,
     pub status: DisplayStatus,
+    pub installer_language: Option<String>,
 }
 
 #[tauri::command]
@@ -54,6 +55,10 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> AppResult<BootstrapSta
         profiles: all_profiles(),
         sensors: eng.latest_sensors.clone(),
         status: eng.latest_status.clone(),
+        installer_language: crate::installed_file("installer-language.txt")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|language| language.trim().to_owned())
+            .filter(|language| matches!(language.as_str(), "en" | "ru" | "zh-CN")),
     })
 }
 
@@ -242,6 +247,7 @@ pub fn update_settings(
     let mut settings = settings;
     // Theme and playback/screen toggles can change independently while the preferences dialog is open.
     settings.active_theme_id = eng.active_theme.id.clone();
+    settings.last_profile_id = eng.settings.last_profile_id.clone();
     settings.screen_off = eng.screen_off;
     settings.paused = eng.paused;
     let autolaunch = app.autolaunch();

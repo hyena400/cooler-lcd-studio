@@ -228,6 +228,7 @@ export interface PreviewPayload {
 }
 
 export interface BootstrapState {
+  installer_language?: 'en' | 'ru' | 'zh-CN' | null;
   themes: Theme[];
   active_theme: Theme;
   settings: AppSettings;

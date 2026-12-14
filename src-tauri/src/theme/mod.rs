@@ -425,8 +425,11 @@ impl Theme {
 /// Application settings persisted alongside themes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
     pub active_theme_id: String,
     pub model_override_id: Option<String>,
+    #[serde(default)]
+    pub last_profile_id: Option<String>,
     pub minimize_to_tray: bool,
     pub throttle_on_fullscreen: bool,
     pub autostart: bool,
@@ -443,6 +446,7 @@ impl Default for AppSettings {
         Self {
             active_theme_id: "starter-obsidian".into(),
             model_override_id: None,
+            last_profile_id: None,
             minimize_to_tray: true,
             throttle_on_fullscreen: true,
             autostart: false,
@@ -485,9 +489,7 @@ impl ThemeStore {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
-        let json = serde_json::to_string_pretty(settings)?;
-        fs::write(self.settings_path(), json)?;
-        Ok(())
+        write_json_atomically(&self.settings_path(), settings)
     }
 
     pub fn list_themes(&self) -> AppResult<Vec<Theme>> {
@@ -517,9 +519,7 @@ impl ThemeStore {
 
     pub fn save_theme(&self, theme: &Theme) -> AppResult<()> {
         let path = self.theme_path(&theme.id)?;
-        let json = serde_json::to_string_pretty(theme)?;
-        fs::write(path, json)?;
-        Ok(())
+        write_json_atomically(&path, theme)
     }
 
     pub fn delete_theme(&self, id: &str) -> AppResult<()> {
@@ -529,6 +529,17 @@ impl ThemeStore {
         }
         Ok(())
     }
+}
+
+fn write_json_atomically(path: &std::path::Path, value: &impl Serialize) -> AppResult<()> {
+    let directory = path
+        .parent()
+        .expect("settings and themes have a parent directory");
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 fn sanitize_id(id: &str) -> AppResult<String> {
@@ -563,6 +574,18 @@ mod tests {
 
         let themes_after = store.list_themes().expect("list after");
         assert_eq!(themes_after.len(), 2);
+
+        custom.name = "Updated Cyber Panel".into();
+        store.save_theme(&custom).expect("replace theme");
+        let updated = store.list_themes().expect("list updated");
+        assert!(updated
+            .iter()
+            .any(|theme| theme.id == custom.id && theme.name == custom.name));
+
+        let mut settings = store.load_settings().expect("create settings");
+        settings.active_theme_id = custom.id.clone();
+        store.save_settings(&settings).expect("replace settings");
+        assert_eq!(store.load_settings().expect("reload settings"), settings);
 
         store.delete_theme("custom-cyber").expect("delete");
         assert_eq!(store.list_themes().expect("list final").len(), 1);

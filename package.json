@@ -1,13 +1,14 @@
 {
   "name": "cooler-lcd-studio",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "installer": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-runtime.ps1 && tauri build --bundles nsis"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

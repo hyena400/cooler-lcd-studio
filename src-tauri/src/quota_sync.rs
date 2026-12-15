@@ -72,26 +72,39 @@ pub fn spawn(
 }
 
 fn find_python() -> Option<PathBuf> {
-    if let Some(executable) = crate::installed_file("cooler-lcd-runtime/python/python.exe") {
-        return Some(executable);
+    for name in ["pythonw.exe", "python.exe"] {
+        if let Some(executable) = crate::installed_file(format!("cooler-lcd-runtime/python/{name}")) {
+            return Some(executable);
+        }
     }
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs/Python");
-    if let Some(executable) = std::fs::read_dir(root)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Python3"))
-        .map(|entry| entry.path().join("python.exe"))
-        .filter(|path| path.is_file())
-        .max()
-    {
-        return Some(executable);
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let root = PathBuf::from(local).join("Programs/Python");
+        for name in ["pythonw.exe", "python.exe"] {
+            if let Some(executable) = std::fs::read_dir(&root)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("Python3"))
+                .map(|entry| entry.path().join(name))
+                .filter(|path| path.is_file())
+                .max()
+            {
+                return Some(executable);
+            }
+        }
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|directory| !directory.ends_with("WindowsApps"))
-        .map(|directory| directory.join("python.exe"))
-        .find(|path| path.is_file())
+    let path_env = std::env::var_os("PATH")?;
+    for name in ["pythonw.exe", "python.exe"] {
+        if let Some(executable) = std::env::split_paths(&path_env)
+            .filter(|directory| !directory.ends_with("WindowsApps"))
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+        {
+            return Some(executable);
+        }
+    }
+    None
 }
 
 fn start_worker(

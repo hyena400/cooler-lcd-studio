@@ -407,10 +407,13 @@ impl Default for SensorCollector {
 
 type GpuMetrics = (f32, f32, f32);
 
+const NVIDIA_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 struct NvidiaReader {
     request: std::sync::mpsc::SyncSender<()>,
     result: std::sync::mpsc::Receiver<Option<GpuMetrics>>,
     latest: Option<GpuMetrics>,
+    last_request: Option<std::time::Instant>,
 }
 
 impl NvidiaReader {
@@ -428,6 +431,7 @@ impl NvidiaReader {
             request,
             result,
             latest: None,
+            last_request: None,
         }
     }
 
@@ -435,7 +439,12 @@ impl NvidiaReader {
         for result in self.result.try_iter() {
             self.latest = result;
         }
-        let _ = self.request.try_send(());
+        let due = self
+            .last_request
+            .is_none_or(|at| at.elapsed() >= NVIDIA_POLL_INTERVAL);
+        if due && self.request.try_send(()).is_ok() {
+            self.last_request = Some(std::time::Instant::now());
+        }
         self.latest
     }
 }
@@ -476,6 +485,7 @@ fn capture_sensor_output(
         return None;
     }
     let mut child = cmd
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -706,8 +716,15 @@ if ($cpuZone) { [Console]::WriteLine(($cpuZone.CurrentTemperature / 10.0) - 273.
 "#;
 
     let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        script,
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
     let output = capture_sensor_output(&mut cmd, std::time::Duration::from_secs(4))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let val = text.trim().replace(',', ".").parse::<f32>().ok()?;

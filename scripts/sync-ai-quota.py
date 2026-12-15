@@ -15,14 +15,24 @@ DEFAULT_QUOTA_FILE = Path(os.environ["APPDATA"]) / "com.thermalright.lcd.control
 QUOTA_FILE = Path(os.environ.get("THERMALRIGHT_QUOTA_FILE", DEFAULT_QUOTA_FILE))
 
 
+def hidden_subprocess_kwargs():
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    kwargs["startupinfo"] = startupinfo
+    return kwargs
+
+
 def codex_executable():
     if executable := shutil.which("codex"):
         return executable
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     result = subprocess.run(
-        [str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+        [str(powershell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
          'Get-AppxPackage -Name OpenAI.Codex | Select-Object -ExpandProperty InstallLocation'],
-        capture_output=True, text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+        **hidden_subprocess_kwargs(),
     )
     for location in result.stdout.splitlines():
         candidate = Path(location) / "app/resources/codex.exe"
@@ -55,7 +65,8 @@ class CodexSession:
             self.close()
             self.process = subprocess.Popen(
                 [codex_executable(), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                **hidden_subprocess_kwargs(),
             )
             requests.extend([
                 {"id": 0, "method": "initialize", "params": {
@@ -146,7 +157,8 @@ def desktop_quotas():
     system = Path(os.environ["SystemRoot"]) / "System32"
     sockets = subprocess.run(
         [str(system / "netstat.exe"), "-ano", "-p", "tcp"],
-        capture_output=True, timeout=3, creationflags=subprocess.CREATE_NO_WINDOW,
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=3,
+        **hidden_subprocess_kwargs(),
     )
     listeners = set()
     for line in sockets.stdout.decode("ascii", errors="ignore").splitlines():
@@ -189,8 +201,8 @@ def antigravity():
 def antigravity_cli():
     agy = shutil.which("agy") or str(Path(os.environ["LOCALAPPDATA"]) / "agy/bin/agy.exe")
     response = subprocess.run(
-        [agy, "usage", "--json"], capture_output=True, text=True, encoding="utf-8",
-        timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+        [agy, "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", timeout=10, **hidden_subprocess_kwargs(),
     )
     if response.returncode:
         diagnostic = response.stdout + response.stderr

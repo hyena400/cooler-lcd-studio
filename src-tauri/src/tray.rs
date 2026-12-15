@@ -98,6 +98,9 @@ pub fn show_or_recreate_main_window(app: &AppHandle) {
     // Recreate the WebView2 window from tauri.conf.json when reopened from tray
     if let Some(cfg) = app.config().app.windows.first() {
         if let Ok(win_builder) = WebviewWindowBuilder::from_config(app, cfg) {
+            #[cfg(windows)]
+            let win_builder =
+                win_builder.additional_browser_args("--disable-gpu --disable-gpu-compositing");
             if let Ok(win) = win_builder.build() {
                 let _ = win.set_focus();
             }

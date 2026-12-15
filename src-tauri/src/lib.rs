@@ -121,7 +121,11 @@ pub fn run() {
 
             if !std::env::args_os().any(|arg| arg == "--minimized") {
                 let cfg = &app.config().app.windows[0];
-                tauri::WebviewWindowBuilder::from_config(app, cfg)?.build()?;
+                let builder = tauri::WebviewWindowBuilder::from_config(app, cfg)?;
+                #[cfg(windows)]
+                let builder =
+                    builder.additional_browser_args("--disable-gpu --disable-gpu-compositing");
+                builder.build()?;
             }
             Ok(())
         })

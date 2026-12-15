@@ -1,21 +1,36 @@
 param(
-    [Parameter(Mandatory = $true)] [string] $InstallDir,
-    [switch] $SkipSensors
+    [string] $OutputDir = (Join-Path $PSScriptRoot '../src-tauri/target/installer-payload')
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-$runtimeDir = Join-Path $InstallDir 'cooler-lcd-runtime'
-$workDir = Join-Path ([IO.Path]::GetTempPath()) "cooler-lcd-setup-$([Guid]::NewGuid().ToString('N'))"
+$runtimeDir = $OutputDir
+$workDir = Join-Path $PSScriptRoot '../src-tauri/target/installer-cache'
 New-Item -ItemType Directory -Path $workDir, $runtimeDir -Force | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Test-ArchiveHash([string] $Path, [string] $Expected) {
+    $stream = [IO.File]::OpenRead((Resolve-Path -LiteralPath $Path).Path)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '') -eq $Expected)
+    } finally {
+        $sha256.Dispose()
+        $stream.Dispose()
+    }
+}
 
 function Get-VerifiedDownload([string] $Url, [string] $Sha256) {
     $target = Join-Path $workDir ([IO.Path]::GetFileName(([Uri]$Url).AbsolutePath))
+    if ((Test-Path -LiteralPath $target) -and (Test-ArchiveHash $target $Sha256)) {
+        return $target
+    }
     Invoke-WebRequest -Uri $Url -OutFile $target -UseBasicParsing -TimeoutSec 300
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $Sha256) {
+    if (!(Test-ArchiveHash $target $Sha256)) {
         throw "SHA-256 mismatch for $([IO.Path]::GetFileName($target))"
     }
     return $target
@@ -29,7 +44,6 @@ function Install-VideoTools {
         (Test-Path -LiteralPath (Join-Path $destination 'ffprobe.exe'))) { return }
 
     $archive = Get-VerifiedDownload 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
         New-Item -ItemType Directory -Path $destination -Force | Out-Null
@@ -51,34 +65,26 @@ function Install-QuotaRuntime {
         (Test-Path -LiteralPath (Join-Path $destination 'python.exe'))) { return }
 
     $archive = Get-VerifiedDownload 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip' '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'
-    Expand-Archive -LiteralPath $archive -DestinationPath $destination -Force
+    New-Item -ItemType Directory -Path $destination -Force | Out-Null
+    $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ($entry.Name -ne $entry.FullName) { throw "Unexpected Python archive entry: $($entry.FullName)" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $destination $entry.Name), $true)
+        }
+    } finally {
+        $zip.Dispose()
+    }
     Set-Content -LiteralPath $marker -Value '3.14.11' -Encoding Ascii
 }
 
 function Install-CpuSensors {
-    if ((Get-Service -Name 'thermi-sensors' -ErrorAction SilentlyContinue) -and
-        (Test-Path -LiteralPath (Join-Path $env:ProgramW6432 'thermi\thermi-cli.exe'))) { return }
-
     $msi = Get-VerifiedDownload 'https://github.com/claudiopi/thermi/releases/download/v0.11.0/thermi-0.11.0-x64.msi' '3453f4b4b2ff4d0c2c27d254cfd94c70e7a492658b46e583740bc8d169d92aea'
-    $install = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Verb RunAs -Wait -PassThru `
-        -ArgumentList "/i `"$msi`" /norestart"
-    if ($install.ExitCode -notin 0, 3010) { throw "Thermi installer exit code: $($install.ExitCode)" }
+    Copy-Item -LiteralPath $msi -Destination (Join-Path $runtimeDir 'thermi-x64.msi') -Force
+    $driver = Get-VerifiedDownload 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032'
+    Copy-Item -LiteralPath $driver -Destination (Join-Path $runtimeDir 'PawnIO_setup.exe') -Force
 }
 
-$failures = 0
-try {
-    $steps = @('Install-VideoTools', 'Install-QuotaRuntime')
-    if (!$SkipSensors) { $steps += 'Install-CpuSensors' }
-    foreach ($step in $steps) {
-        try {
-            & $step
-            Write-Output "$step OK"
-        } catch {
-            Write-Output "$step failed. $($_.Exception.Message)"
-            $failures++
-        }
-    }
-} finally {
-    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
-}
-exit $failures
+Install-VideoTools
+Install-QuotaRuntime
+Install-CpuSensors

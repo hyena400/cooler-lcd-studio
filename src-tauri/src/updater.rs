@@ -111,7 +111,15 @@ try {{
     );
 
     let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(AppError::Io)?;
@@ -201,7 +209,15 @@ $headers = @{ 'User-Agent' = 'Cooler-LCD-Studio-Updater' }
 Invoke-WebRequest -Uri $env:UPD_URL -OutFile $env:UPD_OUT -Headers $headers -UseBasicParsing -TimeoutSec 120
 "#;
     let dl = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", dl_script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            dl_script,
+        ])
+        .stdin(std::process::Stdio::null())
         .env("UPD_URL", download_url)
         .env("UPD_OUT", &staged_path)
         .creation_flags(CREATE_NO_WINDOW)
@@ -274,7 +290,15 @@ if (Test-Path -LiteralPath $dst) {
 "#;
 
     Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", apply_script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            apply_script,
+        ])
+        .stdin(std::process::Stdio::null())
         .env("UPD_PID", pid.to_string())
         .env("UPD_SRC", &staged_path)
         .env("UPD_DST", &current_exe)

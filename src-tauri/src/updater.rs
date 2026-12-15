@@ -44,7 +44,6 @@ fn is_allowed_download_url(url: &str) -> bool {
         return false;
     };
     if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
@@ -52,8 +51,21 @@ fn is_allowed_download_url(url: &str) -> bool {
         return false;
     }
     let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
-    matches!(parts.as_slice(), [GITHUB_OWNER, GITHUB_REPO, "releases", "download", tag, asset]
-        if !tag.is_empty() && (asset.to_ascii_lowercase().ends_with(".exe") || asset.to_ascii_lowercase().ends_with(".msi")))
+    match url.host_str() {
+        Some("github.com") => matches!(
+            parts.as_slice(),
+            [GITHUB_OWNER, GITHUB_REPO, "releases", "download", tag, asset]
+                if !tag.is_empty()
+                    && (asset.to_ascii_lowercase().ends_with(".exe")
+                        || asset.to_ascii_lowercase().ends_with(".msi"))
+        ),
+        Some("api.github.com") => matches!(
+            parts.as_slice(),
+            ["repos", GITHUB_OWNER, GITHUB_REPO, "releases", "assets", id]
+                if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
@@ -75,37 +87,75 @@ pub fn check_for_updates() -> AppResult<UpdateInfo> {
     let script = format!(
         r#"
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $headers = @{{ 'User-Agent' = 'Cooler-LCD-Studio/{CURRENT_VERSION}'; 'Accept' = 'application/vnd.github+json' }}
 $repoUrl = 'https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}'
+$usedAuth = $false
+
+function Get-GitHubToken {{
+    try {{
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) {{ return $null }}
+        $out = ("protocol=https`nhost=github.com`n`n" | git credential fill 2>$null)
+        foreach ($line in $out) {{
+            if ($line -match '^password=(.+)$') {{ return $Matches[1] }}
+        }}
+    }} catch {{}}
+    return $null
+}}
+
+function Invoke-GitHubApi([string]$Uri) {{
+    try {{
+        return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec 10
+    }} catch {{
+        if (-not $script:usedAuth) {{
+            $tok = Get-GitHubToken
+            if ($tok) {{
+                $headers['Authorization'] = "Bearer $tok"
+                $script:usedAuth = $true
+                return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec 10
+            }}
+        }}
+        throw
+    }}
+}}
+
 try {{
-    $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest' -Headers $headers -TimeoutSec 10
+    $rel = Invoke-GitHubApi 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest'
     $asset = $rel.assets | Where-Object {{ $_.name -match '\.exe$' -and $_.name -notmatch 'setup|installer' }} | Select-Object -First 1
     if (-not $asset) {{
         $asset = $rel.assets | Where-Object {{ $_.name -match '\.(exe|msi)$' }} | Select-Object -First 1
     }}
+    $dlUrl = $null
+    if ($asset) {{
+        $dlUrl = if ($usedAuth -and $asset.url) {{ [string]$asset.url }} else {{ [string]$asset.browser_download_url }}
+    }}
     $out = [ordered]@{{
         latest_version = [string]$rel.tag_name
         release_url    = [string]$rel.html_url
-        download_url   = if ($asset) {{ [string]$asset.browser_download_url }} else {{ $null }}
+        download_url   = $dlUrl
         asset_name     = if ($asset) {{ [string]$asset.name }} else {{ $null }}
         notes          = if ($rel.body) {{ ([string]$rel.body).Substring(0, [Math]::Min(600, ([string]$rel.body).Length)) }} else {{ $null }}
     }}
-    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $out | ConvertTo-Json -Compress
     exit 0
 }} catch {{
-    # Fallback to git tags if no formal GitHub Release has been published yet
-    $tags = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/tags?per_page=10' -Headers $headers -TimeoutSec 10
-    $latest = ($tags | Select-Object -First 1).name
-    $out = [ordered]@{{
-        latest_version = if ($latest) {{ [string]$latest }} else {{ 'v{CURRENT_VERSION}' }}
-        release_url    = "$repoUrl/releases"
-        download_url   = $null
-        asset_name     = $null
-        notes          = $null
+    try {{
+        $tags = Invoke-GitHubApi 'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/tags?per_page=10'
+        $latest = ($tags | Select-Object -First 1).name
+        $out = [ordered]@{{
+            latest_version = if ($latest) {{ [string]$latest }} else {{ 'v{CURRENT_VERSION}' }}
+            release_url    = "$repoUrl/releases"
+            download_url   = $null
+            asset_name     = $null
+            notes          = $null
+        }}
+        $out | ConvertTo-Json -Compress
+        exit 0
+    }} catch {{
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 1
     }}
-    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    $out | ConvertTo-Json -Compress
 }}
 "#
     );
@@ -205,7 +255,17 @@ pub fn download_and_schedule_install(
 
     let dl_script = r#"
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $headers = @{ 'User-Agent' = 'Cooler-LCD-Studio-Updater' }
+if ($env:UPD_URL -like 'https://api.github.com/*') {
+    $headers['Accept'] = 'application/octet-stream'
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $out = ("protocol=https`nhost=github.com`n`n" | git credential fill 2>$null)
+        foreach ($line in $out) {
+            if ($line -match '^password=(.+)$') { $headers['Authorization'] = "Bearer $($Matches[1])"; break }
+        }
+    }
+}
 Invoke-WebRequest -Uri $env:UPD_URL -OutFile $env:UPD_OUT -Headers $headers -UseBasicParsing -TimeoutSec 120
 "#;
     let dl = Command::new("powershell.exe")

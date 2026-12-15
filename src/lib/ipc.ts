@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
+import pkg from '../../package.json';
 import { CLOCK_SENSOR_ID } from '../types';
 import type {
   Layer,
@@ -220,8 +221,8 @@ export async function updateSettings(settings: AppSettings): Promise<AppSettings
 export async function checkForUpdates(): Promise<UpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      current_version: 'v0.1.4',
-      latest_version: 'v0.1.4',
+      current_version: `v${pkg.version}`,
+      latest_version: `v${pkg.version}`,
       update_available: false,
       release_url: 'https://github.com/hyena400/cooler-lcd-studio/releases',
     };

@@ -4,6 +4,7 @@ import type { AppSettings, DisplayProfile, SensorSnapshot, UpdateInfo } from '..
 
 interface SettingsModalProps {
   settings: AppSettings;
+  appVersion: string;
   sensors: SensorSnapshot;
   profiles: DisplayProfile[];
   updateInfo: UpdateInfo | null;
@@ -18,6 +19,7 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   settings,
+  appVersion,
   sensors,
   profiles,
   updateInfo,
@@ -123,7 +125,7 @@ export function SettingsModal({
         <section>
           <h3 className="section-title" style={{ marginTop: 16 }}>{t("Обновления (GitHub)")}</h3>
           <p className="quota-note" style={{ marginBottom: 8 }}>
-            hyena400/cooler-lcd-studio · {updateInfo?.current_version ?? 'v0.1.4'}
+            hyena400/cooler-lcd-studio · {updateInfo?.current_version ?? appVersion}
           </p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <button

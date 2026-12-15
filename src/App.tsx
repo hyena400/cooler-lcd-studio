@@ -555,6 +555,7 @@ export function App() {
       {showSettings && (
         <SettingsModal
           settings={settings}
+          appVersion={`v${pkg.version}`}
           sensors={sensors}
           profiles={profiles}
           updateInfo={updateInfo}

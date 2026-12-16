@@ -11,6 +11,7 @@ use crate::updater::UpdateInfo;
 #[derive(Default)]
 pub struct TrayUpdateState {
     pub pending: Mutex<Option<UpdateInfo>>,
+    pub notified_version: Mutex<Option<String>>,
     pub installing: AtomicBool,
 }
 
@@ -117,8 +118,25 @@ pub fn setup_tray(
 /// notification above the system tray to download and install the new release.
 pub fn notify_update_available(app: &AppHandle, info: UpdateInfo) {
     let version = info.latest_version.clone();
-    if let Ok(mut pending) = app.state::<TrayUpdateState>().pending.lock() {
+    let state = app.state::<TrayUpdateState>();
+    if let Ok(mut pending) = state.pending.lock() {
         *pending = Some(info.clone());
+    }
+    let already_notified = state
+        .notified_version
+        .lock()
+        .ok()
+        .map(|mut slot| {
+            if slot.as_deref() == Some(version.as_str()) {
+                true
+            } else {
+                *slot = Some(version.clone());
+                false
+            }
+        })
+        .unwrap_or(false);
+    if already_notified {
+        return;
     }
 
     if let Some(tray) = app.tray_by_id("main-tray") {
@@ -167,12 +185,11 @@ pub fn trigger_tray_update_install(app: AppHandle) {
 
     let version = info.latest_version;
     let asset_name = info.asset_name;
-    crate::updater::show_tray_notification::<fn()>(
-        &format!("Загрузка обновления {version}"),
-        "Скачиваем новую версию с GitHub. Приложение перезапустится автоматически.",
-        false,
-        None,
-    );
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_tooltip(Some(format!(
+            "Cooler LCD Studio — загрузка обновления {version}…"
+        )));
+    }
 
     let _ = std::thread::Builder::new()
         .name("tray-update-install".into())

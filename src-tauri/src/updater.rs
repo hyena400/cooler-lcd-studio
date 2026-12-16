@@ -437,6 +437,8 @@ where
     static NEXT_CLASS_ID: AtomicU32 = AtomicU32::new(1);
 
     struct NotifyContext {
+        nid: NOTIFYICONDATAW,
+        deleted: bool,
         on_click: Option<Box<dyn FnOnce() + Send>>,
     }
 
@@ -451,6 +453,10 @@ where
             if code == NIN_BALLOONUSERCLICK || code == WM_LBUTTONUP {
                 let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut NotifyContext;
                 if !ptr.is_null() {
+                    if !(*ptr).deleted {
+                        (*ptr).deleted = true;
+                        Shell_NotifyIconW(NIM_DELETE, &(*ptr).nid);
+                    }
                     if let Some(cb) = (*ptr).on_click.take() {
                         cb();
                     }
@@ -511,12 +517,6 @@ where
             return;
         }
 
-        let ctx = Box::new(NotifyContext {
-            on_click: on_click.map(|f| Box::new(f) as Box<dyn FnOnce() + Send>),
-        });
-        let ctx_ptr = Box::into_raw(ctx);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
-
         // Try loading the embedded app icon (resource ID 32512 is Tauri's default), fallback to IDI_APPLICATION.
         let icon = {
             let app_icon = LoadIconW(hinstance, 32512usize as *const u16);
@@ -540,7 +540,15 @@ where
         nid.dwInfoFlags = if is_error { NIIF_ERROR } else { NIIF_INFO };
         nid.Anonymous.uTimeout = 15_000;
 
-        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+        let ctx = Box::new(NotifyContext {
+            nid,
+            deleted: false,
+            on_click: on_click.map(|f| Box::new(f) as Box<dyn FnOnce() + Send>),
+        });
+        let ctx_ptr = Box::into_raw(ctx);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+
+        if Shell_NotifyIconW(NIM_ADD, &(*ctx_ptr).nid) != 0 {
             // Fallback timeout (25s) in case Windows suppresses balloon timeout events.
             SetTimer(hwnd, TIMER_AUTO_CLOSE, 25_000, None);
             let mut msg: MSG = std::mem::zeroed();
@@ -549,7 +557,10 @@ where
                 DispatchMessageW(&msg);
             }
             KillTimer(hwnd, TIMER_AUTO_CLOSE);
-            Shell_NotifyIconW(NIM_DELETE, &nid);
+            if !(*ctx_ptr).deleted {
+                (*ctx_ptr).deleted = true;
+                Shell_NotifyIconW(NIM_DELETE, &(*ctx_ptr).nid);
+            }
         }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

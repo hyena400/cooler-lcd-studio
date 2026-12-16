@@ -253,6 +253,11 @@ const translations: Record<string, [string, string]> = {
   "Город для виджета Погоды": ["City for Weather widget","天气小组件城市"],
   "Светлая тема": ["Light theme","浅色主题"],
   "Тёмная тема": ["Dark theme","深色主题"],
+  "Батарея": ["Battery","电量"],
+  "Беспроводные устройства (BT / донглы)": ["Wireless devices (BT / dongles)","无线设备（蓝牙/接收器）"],
+  "Не найдены": ["None detected","未检测到"],
+  "Погода": ["Weather","天气"],
+  "Обновляется автоматически каждые 15 минут (Open-Meteo).": ["Updates automatically every 15 minutes (Open-Meteo).","每 15 分钟自动更新（Open-Meteo）。"],
 };
 
 const LANGUAGE_KEY = 'thermalright.interface-language';

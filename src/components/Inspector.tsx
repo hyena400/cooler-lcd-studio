@@ -59,6 +59,8 @@ interface InspectorProps {
   selectedLayer: Layer | null;
   sensors: SensorSnapshot;
   contrastReports: ContrastReport[];
+  weatherCity: string;
+  onChangeWeatherCity: (city: string) => void;
   onUpdateLayer: (updated: Layer) => void;
   onUpdateBackgroundTransform: (next: MediaTransform) => void;
   onPickBackground: () => void;
@@ -95,6 +97,8 @@ export function Inspector({
   selectedLayer,
   sensors,
   contrastReports,
+  weatherCity,
+  onChangeWeatherCity,
   onUpdateLayer,
   onUpdateBackgroundTransform,
   onPickBackground,
@@ -726,6 +730,23 @@ export function Inspector({
                             onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
                           }
                         />
+                      </div>
+                    )}
+
+                    {selectedLayer.sensor_id === 'weather.temp' && (
+                      <div className="field">
+                        <div className="field-label">
+                          <span>{t("Город для виджета Погоды")}</span>
+                        </div>
+                        <input
+                          className="input"
+                          value={weatherCity}
+                          placeholder={t("Например: Москва или London")}
+                          onChange={(e) => onChangeWeatherCity(e.target.value)}
+                        />
+                        <p className="quota-note" style={{ margin: 0 }}>
+                          {t("Обновляется автоматически каждые 15 минут (Open-Meteo).")}
+                        </p>
                       </div>
                     )}
 

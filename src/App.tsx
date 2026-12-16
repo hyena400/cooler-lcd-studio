@@ -244,12 +244,53 @@ export function App() {
     });
   };
 
-  const handleAddLayer = (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock') => {
+  const handleAddLayer = (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock' | 'battery' | 'weather') => {
     const id = `${kind}-${Date.now()}`;
     const cx = Math.round(status.width / 2);
     const cy = Math.round(status.height / 2);
     let layer: Layer;
     switch (kind) {
+      case 'weather':
+        layer = {
+          kind: 'sensor_value',
+          id,
+          sensor_id: 'weather.temp',
+          label: 'Погода',
+          x: cx,
+          y: cy,
+          font_size: 32,
+          font_family: 'segoe_ui',
+          font_weight: 700,
+          color: '#F4EFE6',
+          label_color: '#B4BDD0',
+          show_unit: true,
+          decimals: 0,
+          backdrop: true,
+          backdrop_opacity: 65,
+        };
+        break;
+      case 'battery': {
+        const firstBat = sensors.readings.find((r) => r.id.startsWith('battery.'));
+        layer = {
+          kind: 'ring_gauge',
+          id,
+          sensor_id: firstBat?.id ?? 'battery.gamepad_1',
+          label: firstBat ? firstBat.name.replace(/^🔋\s*/, '') : 'Устройство',
+          style: 'horseshoe',
+          x: cx,
+          y: cy,
+          radius: 58,
+          thickness: 10,
+          min_value: 0,
+          max_value: 100,
+          color: '#5EE3A8',
+          track_color: '#FFFFFF24',
+          show_percent: true,
+          backdrop: true,
+          backdrop_opacity: 65,
+        };
+        break;
+      }
       case 'sparkline':
         layer = {
           kind: 'sparkline',
@@ -596,6 +637,8 @@ export function App() {
           selectedLayer={selectedLayer}
           sensors={sensors}
           contrastReports={contrast}
+          weatherCity={settings.weather_city ?? ''}
+          onChangeWeatherCity={(city) => run(() => handleSaveSettings({ ...settings, weather_city: city }))}
           onUpdateLayer={handleUpdateLayer}
           onUpdateBackgroundTransform={handleUpdateBackgroundTransform}
           onPickBackground={() => run(handlePickBackground)}

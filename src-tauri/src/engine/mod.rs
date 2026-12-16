@@ -147,6 +147,9 @@ pub fn spawn_engine(
                     let has_net = layers
                         .iter()
                         .any(|layer| layer_sensor_prefix(layer, "net."));
+                    let has_battery = layers
+                        .iter()
+                        .any(|layer| layer_sensor_prefix(layer, "battery."));
                     (
                         show_music,
                         SensorDemand {
@@ -154,6 +157,7 @@ pub fn spawn_engine(
                             need_ai: has_ai,
                             need_disk: editor_open || has_disk,
                             need_network: editor_open || has_net,
+                            need_battery: editor_open || has_battery,
                             weather_city: state.settings.weather_city.clone(),
                         },
                     )

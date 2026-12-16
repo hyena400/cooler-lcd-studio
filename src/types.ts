@@ -307,12 +307,20 @@ export interface DetectedUsbScreen {
   product: string;
 }
 
+export interface WirelessBattery {
+  id: string;
+  name: string;
+  percent: number;
+  source: string;
+}
+
 export interface HardwareDiagnostics {
   cpu_vendor: string;
   cpu_temp_source: string;
   gpu_backend: string;
   gpu_name: string | null;
   usb_screens: DetectedUsbScreen[];
+  wireless_batteries?: WirelessBattery[];
   trcc_processes: string[];
   has_ffmpeg: boolean;
   has_python: boolean;

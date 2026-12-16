@@ -345,6 +345,17 @@ try {
     }
 }
 if (Test-Path -LiteralPath $dst) {
+    try {
+        foreach ($dir in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))) {
+            if ($dir -and (Test-Path -LiteralPath $dir)) {
+                Get-ChildItem -LiteralPath $dir -Filter '*Cooler LCD Studio*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                    $_.LastWriteTime = Get-Date
+                }
+            }
+        }
+        Add-Type -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);' -Name ShellRefresh -Namespace CoolerLcd -ErrorAction SilentlyContinue
+        [CoolerLcd.ShellRefresh]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch {}
     Start-Process -FilePath $dst
 }
 "#;

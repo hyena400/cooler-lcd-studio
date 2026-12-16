@@ -5,10 +5,12 @@ import { useRef, useState } from 'react';
 import {
   Activity,
   AudioWaveform,
+  BatteryMedium,
   ChevronLeft,
   ChevronRight,
   Clock,
   Clock3,
+  CloudSun,
   Image as ImageIcon,
   Music,
   Pause,
@@ -44,7 +46,7 @@ interface ScreenStageProps {
   onTogglePause: () => void;
   onStepFrame: (delta: number) => void;
   onAddSensor: () => void;
-  onAddLayer: (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock') => void;
+  onAddLayer: (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock' | 'battery' | 'weather') => void;
   onAddAiQuotaLayer: (service: 'chatgpt' | 'antigravity' | 'claude') => void;
 }
 
@@ -892,6 +894,14 @@ export function ScreenStage({
         <button type="button" className="dock-btn" onClick={onAddSensor}>
           <Activity size={13} />
           + {t("Сенсор")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('battery')}>
+          <BatteryMedium size={13} />
+          + {t("Батарея")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('weather')}>
+          <CloudSun size={13} />
+          + {t("Погода")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('sparkline')}>
           <TrendingUp size={13} />

@@ -403,6 +403,14 @@ export function SettingsModal({
                 </span>
               </div>
               <div className="field-label">
+                <span>{t("Беспроводные устройства (BT / донглы)")}</span>
+                <span className="field-value">
+                  {diag.wireless_batteries && diag.wireless_batteries.length
+                    ? diag.wireless_batteries.map(b => `${b.name}: ${Math.round(b.percent)}%`).join(', ')
+                    : t("Не найдены")}
+                </span>
+              </div>
+              <div className="field-label">
                 <span>{t("Компоненты")}</span>
                 <span className="field-value">
                   FFmpeg {diag.has_ffmpeg ? '✓' : '—'} · PawnIO {diag.has_pawnio ? '✓' : '—'} · Thermi {diag.has_thermi ? '✓' : '—'}

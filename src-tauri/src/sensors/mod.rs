@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod battery;
 pub mod gpu;
 pub mod music;
 pub mod pawnio;
@@ -14,6 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System};
 
+use crate::sensors::battery::WirelessBatteryMonitor;
 use crate::sensors::gpu::UniversalGpuReader;
 use crate::sensors::pawnio::PawnIoCpuTemp;
 use crate::sensors::pdh::TaskManagerCounters;
@@ -114,6 +116,7 @@ pub struct SensorDemand {
     pub need_ai: bool,
     pub need_disk: bool,
     pub need_network: bool,
+    pub need_battery: bool,
     pub weather_city: String,
 }
 
@@ -124,12 +127,13 @@ impl SensorDemand {
             need_ai: true,
             need_disk: true,
             need_network: true,
+            need_battery: true,
             weather_city: String::new(),
         }
     }
 }
 
-/// Collects live CPU, GPU, RAM, disk, network, and weather metrics without requiring admin privileges.
+/// Collects live CPU, GPU, RAM, disk, network, weather, and wireless battery metrics.
 pub struct SensorCollector {
     sys: System,
     components: Components,
@@ -141,6 +145,7 @@ pub struct SensorCollector {
     gpu: UniversalGpuReader,
     nvidia: NvidiaReader,
     weather: WeatherReader,
+    batteries: WirelessBatteryMonitor,
     history: HashMap<String, VecDeque<f32>>,
     cpu_external_temp: Option<(std::time::Instant, Option<f32>)>,
     cpu_external_updates: Option<std::sync::mpsc::Receiver<(std::time::Instant, Option<f32>)>>,
@@ -171,6 +176,7 @@ impl SensorCollector {
             gpu,
             nvidia: NvidiaReader::start(),
             weather: WeatherReader::new(),
+            batteries: WirelessBatteryMonitor::new(),
             history: HashMap::new(),
             cpu_external_temp: None,
             cpu_external_updates: None,
@@ -422,7 +428,7 @@ impl SensorCollector {
             });
         }
 
-        // Weather (Open-Meteo, 15-min cache, only when city is set)
+        // Weather (Open-Meteo, 15-min cache, always listed so users can pick it immediately)
         if let Some(w) = self.weather.sample(&demand.weather_city) {
             readings.push(SensorReading {
                 id: "weather.temp".into(),
@@ -431,6 +437,31 @@ impl SensorCollector {
                 value: w.temp_c,
                 unit: "°C".into(),
                 display_text: Some(w.summary),
+            });
+        } else {
+            readings.push(SensorReading {
+                id: "weather.temp".into(),
+                name: "Погода".into(),
+                category: SensorCategory::System,
+                value: 0.0,
+                unit: "°C".into(),
+                display_text: Some(if demand.weather_city.trim().is_empty() {
+                    "Город?".into()
+                } else {
+                    "…".into()
+                }),
+            });
+        }
+
+        // Wireless peripheral batteries (Bluetooth, XInput, 2.4 GHz dongles — polled every 10 min)
+        for dev in self.batteries.sample(demand.need_battery) {
+            readings.push(SensorReading {
+                id: dev.id,
+                name: format!("🔋 {}", dev.name),
+                category: SensorCategory::System,
+                value: dev.percent,
+                unit: "%".into(),
+                display_text: Some(format!("{:.0}%", dev.percent)),
             });
         }
 

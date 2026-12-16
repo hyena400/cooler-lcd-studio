@@ -1,5 +1,5 @@
 import { useLocale } from "../lib/i18n";
-import { Download, Gauge, Power, Settings } from 'lucide-react';
+import { Download, Power, Settings } from 'lucide-react';
 import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
@@ -31,8 +31,8 @@ export function TopBar({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <span className="brand-mark" aria-hidden="true">
-          <Gauge size={15} />
+        <span className="brand-mark" aria-hidden="true" style={{ padding: 0, overflow: 'hidden', background: 'transparent', border: 'none' }}>
+          <img src="/app-icon.png" alt="" width={26} height={26} style={{ display: 'block', borderRadius: 6 }} />
         </span>
         <input
           className="theme-title-input"

@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { useLocale, type Language } from "../lib/i18n";
 import { Copy, Download, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { getDiagnostics, stopTrcc } from '../lib/ipc';
-import type { AppSettings, DisplayProfile, HardwareDiagnostics, SensorSnapshot, UpdateInfo } from '../types';
+import type { AppSettings, DisplayProfile, HardwareDiagnostics, SensorSnapshot, Theme, UpdateInfo } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
   appVersion: string;
   sensors: SensorSnapshot;
   profiles: DisplayProfile[];
+  themes: Theme[];
   updateInfo: UpdateInfo | null;
   checkingUpdate: boolean;
   updating: boolean;
@@ -24,6 +25,7 @@ export function SettingsModal({
   appVersion,
   sensors,
   profiles,
+  themes,
   updateInfo,
   checkingUpdate,
   updating,
@@ -155,6 +157,187 @@ export function SettingsModal({
             }
           />
         </label>
+
+        <section>
+          <h3 className="section-title" style={{ marginTop: 16, marginBottom: 8 }}>
+            {t("Умные режимы")}
+          </h3>
+          <div className="card" style={{ gap: 10 }}>
+            <label className="checkbox-row" style={{ margin: 0 }}>
+              <span>{t("Ночной режим (приглушать или выключать экран ночью)")}</span>
+              <input
+                type="checkbox"
+                checked={settings.night_mode_enabled ?? false}
+                onChange={(e) =>
+                  onSave({ ...settings, night_mode_enabled: e.target.checked })
+                }
+              />
+            </label>
+            {settings.night_mode_enabled && (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div className="field">
+                    <div className="field-label">
+                      <span>{t("Начало ночи (час)")}</span>
+                      <span className="field-value tabular">{settings.night_start_hour ?? 23}:00</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={23}
+                      value={settings.night_start_hour ?? 23}
+                      onChange={(e) =>
+                        onSave({ ...settings, night_start_hour: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <div className="field-label">
+                      <span>{t("Конец ночи (час)")}</span>
+                      <span className="field-value tabular">{settings.night_end_hour ?? 8}:00</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={23}
+                      value={settings.night_end_hour ?? 8}
+                      onChange={(e) =>
+                        onSave({ ...settings, night_end_hour: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <div className="field-label">
+                    <span>{t("Яркость ночью (0% = полностью выключить)")}</span>
+                    <span className="field-value tabular">{settings.night_brightness ?? 15}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={80}
+                    value={settings.night_brightness ?? 15}
+                    onChange={(e) =>
+                      onSave({ ...settings, night_brightness: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <div className="field-label">
+                <span>{t("Выключать экран, если не трогать ПК")}</span>
+              </div>
+              <select
+                className="select"
+                value={settings.idle_sleep_minutes ?? 0}
+                onChange={(e) =>
+                  onSave({ ...settings, idle_sleep_minutes: Number(e.target.value) })
+                }
+              >
+                <option value={0}>{t("Никогда (всегда включён)")}</option>
+                <option value={5}>{t("Через 5 минут")}</option>
+                <option value={10}>{t("Через 10 минут")}</option>
+                <option value={15}>{t("Через 15 минут")}</option>
+                <option value={30}>{t("Через 30 минут")}</option>
+              </select>
+            </div>
+
+            <label className="checkbox-row" style={{ margin: 0 }}>
+              <span>{t("Автопереключение на игровую тему в играх")}</span>
+              <input
+                type="checkbox"
+                checked={settings.game_profile_enabled ?? false}
+                onChange={(e) =>
+                  onSave({ ...settings, game_profile_enabled: e.target.checked })
+                }
+              />
+            </label>
+            {settings.game_profile_enabled && (
+              <select
+                className="select"
+                value={settings.game_theme_id ?? ''}
+                onChange={(e) =>
+                  onSave({ ...settings, game_theme_id: e.target.value || null })
+                }
+              >
+                <option value="">{t("Выберите тему для игр…")}</option>
+                {themes.map((th) => (
+                  <option key={th.id} value={th.id}>
+                    {th.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <label className="checkbox-row" style={{ margin: 0 }}>
+              <span>{t("Карусель тем (автосмена экранов)")}</span>
+              <input
+                type="checkbox"
+                checked={settings.carousel_enabled ?? false}
+                onChange={(e) =>
+                  onSave({ ...settings, carousel_enabled: e.target.checked })
+                }
+              />
+            </label>
+            {settings.carousel_enabled && (
+              <>
+                <div className="field">
+                  <div className="field-label">
+                    <span>{t("Менять тему каждые")}</span>
+                    <span className="field-value tabular">
+                      {settings.carousel_interval_secs ?? 15} {t("сек")}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={120}
+                    step={5}
+                    value={settings.carousel_interval_secs ?? 15}
+                    onChange={(e) =>
+                      onSave({ ...settings, carousel_interval_secs: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {themes.map((th) => {
+                    const selected = (settings.carousel_theme_ids ?? []).includes(th.id);
+                    return (
+                      <label key={th.id} className="checkbox-row" style={{ margin: 0, fontSize: 12 }}>
+                        <span>{th.name}</span>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={(e) => {
+                            const prev = settings.carousel_theme_ids ?? [];
+                            const next = e.target.checked
+                              ? [...prev, th.id]
+                              : prev.filter((id) => id !== th.id);
+                            onSave({ ...settings, carousel_theme_ids: next });
+                          }}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <div className="field-label">
+                <span>{t("Город для виджета Погоды")}</span>
+              </div>
+              <input
+                className="input"
+                placeholder={t("Например: Москва или London")}
+                value={settings.weather_city ?? ''}
+                onChange={(e) => onSave({ ...settings, weather_city: e.target.value })}
+              />
+            </div>
+          </div>
+        </section>
 
         <section>
           <h3 className="section-title" style={{ marginTop: 16 }}>{t("Обновления (GitHub)")}</h3>

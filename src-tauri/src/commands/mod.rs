@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::device::catalog::{all_profiles, DisplayProfile};
@@ -381,6 +381,213 @@ pub async fn get_diagnostics() -> AppResult<HardwareDiagnostics> {
     })
     .await
     .map_err(|err| AppError::Theme(format!("Ошибка диагностики: {err}")))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GifResult {
+    pub id: String,
+    pub title: String,
+    pub preview_url: String,
+    pub gif_url: String,
+}
+
+#[tauri::command]
+pub fn export_theme(
+    theme_id: String,
+    dest_path: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
+    let theme = store
+        .list_themes()?
+        .into_iter()
+        .find(|t| t.id == theme_id)
+        .ok_or_else(|| AppError::Theme("Тема не найдена".into()))?;
+    let json = serde_json::to_string_pretty(&theme)?;
+    std::fs::write(&dest_path, json)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn import_theme_json(path: String, state: State<'_, AppState>) -> AppResult<Theme> {
+    let raw = std::fs::read_to_string(&path)?;
+    let mut theme: Theme = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|err| AppError::Theme(format!("Неверный файл темы: {err}")))?;
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
+    let existing = store.list_themes()?;
+    theme.id = imported_id(&theme.name, &existing);
+    store.save_theme(&theme)?;
+
+    let mut eng = state
+        .engine
+        .lock()
+        .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
+    eng.preview_layers = None;
+    eng.active_theme = theme.clone();
+    eng.settings.active_theme_id = theme.id.clone();
+    eng.media_dirty = true;
+    eng.render_dirty = true;
+    store.save_settings(&eng.settings)?;
+    Ok(theme)
+}
+
+#[tauri::command]
+pub async fn search_gifs(query: String) -> AppResult<Vec<GifResult>> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let q = query.trim().to_string();
+            if q.is_empty() {
+                return Ok(Vec::new());
+            }
+            let script = r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$q = [Uri]::EscapeDataString($env:GIF_QUERY)
+$resp = Invoke-RestMethod -Uri "https://g.tenor.com/v1/search?q=$q&key=LIVDSRZULELA&limit=12&media_filter=minimal" -TimeoutSec 10
+$items = @()
+foreach ($r in $resp.results) {
+    $m = $r.media[0]
+    $gif = if ($m.gif.url) { $m.gif.url } elseif ($m.tinygif.url) { $m.tinygif.url } else { $null }
+    $prev = if ($m.tinygif.url) { $m.tinygif.url } else { $gif }
+    if ($gif) {
+        $items += [ordered]@{
+            id = [string]$r.id
+            title = if ($r.content_description) { [string]$r.content_description } else { "GIF" }
+            preview_url = [string]$prev
+            gif_url = [string]$gif
+        }
+    }
+}
+ConvertTo-Json -InputObject $items -Compress
+"#;
+            let output = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    script,
+                ])
+                .env("GIF_QUERY", q)
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(AppError::Io)?;
+            if !output.status.success() {
+                return Err(AppError::Theme("Не удалось загрузить GIF из Tenor".into()));
+            }
+            let raw = String::from_utf8_lossy(&output.stdout);
+            let trimmed = raw.trim().trim_start_matches('\u{feff}');
+            if trimmed.is_empty() || trimmed == "null" {
+                return Ok(Vec::new());
+            }
+            #[derive(serde::Deserialize)]
+            struct RawGif {
+                id: String,
+                title: String,
+                preview_url: String,
+                gif_url: String,
+            }
+            let list: Vec<RawGif> = serde_json::from_str(trimmed)
+                .map_err(|e| AppError::Theme(format!("Ошибка ответа GIF: {e}")))?;
+            Ok(list
+                .into_iter()
+                .map(|g| GifResult {
+                    id: g.id,
+                    title: g.title,
+                    preview_url: g.preview_url,
+                    gif_url: g.gif_url,
+                })
+                .collect())
+        })
+        .await
+        .map_err(|e| AppError::Theme(e.to_string()))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = query;
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn download_gif_background(url: String, app: AppHandle) -> AppResult<String> {
+    let parsed = tauri::Url::parse(&url)
+        .map_err(|_| AppError::Theme("Некорректная ссылка на GIF".into()))?;
+    if parsed.scheme() != "https"
+        || !parsed
+            .host_str()
+            .is_some_and(|h| h.ends_with("tenor.com") || h.ends_with("giphy.com"))
+    {
+        return Err(AppError::Theme(
+            "Загрузка GIF разрешена только с Tenor или Giphy".into(),
+        ));
+    }
+
+    let gif_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("thermalright-lcd"))
+        .join("gifs");
+    std::fs::create_dir_all(&gif_dir)?;
+    let filename = format!(
+        "gif-{}.gif",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    );
+    let dest = gif_dir.join(filename);
+    let dest_clone = dest.clone();
+
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -Uri $env:GIF_URL -OutFile $env:GIF_OUT -UseBasicParsing -TimeoutSec 30
+"#;
+            let out = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    script,
+                ])
+                .env("GIF_URL", &url)
+                .env("GIF_OUT", &dest_clone)
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(AppError::Io)?;
+            if !out.status.success() {
+                return Err(AppError::Theme("Не удалось скачать GIF".into()));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Theme(e.to_string()))??;
+    }
+
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

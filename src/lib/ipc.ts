@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import pkg from '../../package.json';
 import { CLOCK_SENSOR_ID } from '../types';
 import type {
   Layer,
   AppSettings,
   BootstrapState,
+  GifResult,
   HardwareDiagnostics,
   PreviewPayload,
   SensorSnapshot,
@@ -319,4 +320,35 @@ export async function getDiagnostics(): Promise<HardwareDiagnostics> {
 export async function stopTrcc(): Promise<number> {
   if (!isTauriRuntime()) return 0;
   return invoke<number>('stop_trcc');
+}
+
+export async function exportThemeFile(themeId: string, themeName: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const dest = await save({
+    defaultPath: `${themeName.replace(/[^\w\-а-яА-ЯёЁ ]+/g, '_')}.clcd.json`,
+    filters: [{ name: 'Cooler LCD Theme', extensions: ['json'] }],
+  });
+  if (!dest) return false;
+  await invoke('export_theme', { themeId, destPath: dest });
+  return true;
+}
+
+export async function importThemeFile(): Promise<Theme | null> {
+  if (!isTauriRuntime()) return null;
+  const path = await open({
+    multiple: false,
+    filters: [{ name: 'Cooler LCD Theme', extensions: ['json'] }],
+  });
+  if (typeof path !== 'string') return null;
+  return invoke<Theme>('import_theme_json', { path });
+}
+
+export async function searchGifs(query: string): Promise<GifResult[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GifResult[]>('search_gifs', { query });
+}
+
+export async function downloadGifBackground(url: string): Promise<string> {
+  if (!isTauriRuntime()) return '';
+  return invoke<string>('download_gif_background', { url });
 }

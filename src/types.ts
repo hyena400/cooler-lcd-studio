@@ -4,14 +4,16 @@ export type BackgroundSource =
   | { kind: 'trcc_zt'; path: string };
 
 export type GaugeStyle = 'horseshoe' | 'circle' | 'semi';
-export type SensorShape = 'value' | 'bar' | GaugeStyle;
+export type AudioVisStyle = 'bars' | 'mirror' | 'ring';
+export type SensorShape = 'value' | 'bar' | 'sparkline' | GaugeStyle;
 
 export const SENSOR_SHAPES = [
-  ['value', 'Число'],
-  ['circle', 'Кольцо'],
+  ['value', 'Цифры'],
+  ['circle', 'Круг'],
   ['horseshoe', 'Подкова'],
   ['semi', 'Полукруг'],
-  ['bar', 'Шкала'],
+  ['bar', 'Полоска'],
+  ['sparkline', 'График'],
 ] as const satisfies readonly (readonly [SensorShape, string])[];
 
 export type QuotaShape = 'card' | 'ring' | 'horseshoe' | 'bar' | 'text';
@@ -44,6 +46,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       quota_inner_offset_y?: number;
       quota_arc_gap?: number;
       quota_radius?: number | null;
+      thermo_color?: boolean;
       backdrop: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -80,6 +83,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       max_value: number;
       color: string;
       track_color: string;
+      thermo_color?: boolean;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -110,6 +114,57 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       max_value: number;
       color: string;
       track_color: string;
+      thermo_color?: boolean;
+      backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
+    }
+  | {
+      kind: 'sparkline';
+      id: string;
+      sensor_id: string;
+      label?: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color: string;
+      fill_opacity?: number;
+      show_value?: boolean;
+      thermo_color?: boolean;
+      font_family?: string;
+      font_weight?: number;
+      font_size: number;
+      backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
+    }
+  | {
+      kind: 'audio_visualizer';
+      id: string;
+      style?: AudioVisStyle;
+      bars?: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color: string;
+      secondary_color?: string | null;
+      sensitivity?: number;
+      backdrop?: boolean;
+      backdrop_color?: string | null;
+      backdrop_opacity?: number | null;
+    }
+  | {
+      kind: 'analog_clock';
+      id: string;
+      x: number;
+      y: number;
+      radius: number;
+      color: string;
+      accent_color?: string | null;
+      show_seconds?: boolean;
+      show_ticks?: boolean;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -149,6 +204,24 @@ export interface AppSettings {
   screen_off?: boolean;
   paused?: boolean;
   auto_check_updates?: boolean;
+  night_mode_enabled?: boolean;
+  night_start_hour?: number;
+  night_end_hour?: number;
+  night_brightness?: number;
+  idle_sleep_minutes?: number;
+  carousel_enabled?: boolean;
+  carousel_interval_secs?: number;
+  carousel_theme_ids?: string[];
+  game_profile_enabled?: boolean;
+  game_theme_id?: string | null;
+  weather_city?: string;
+}
+
+export interface GifResult {
+  id: string;
+  title: string;
+  preview_url: string;
+  gif_url: string;
 }
 
 export interface UpdateInfo {

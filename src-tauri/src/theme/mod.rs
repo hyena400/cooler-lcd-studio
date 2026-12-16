@@ -53,6 +53,43 @@ pub enum QuotaShape {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioVisStyle {
+    #[default]
+    Bars,
+    Mirror,
+    Ring,
+}
+
+fn default_night_start() -> u8 {
+    23
+}
+
+fn default_night_end() -> u8 {
+    8
+}
+
+fn default_night_brightness() -> u8 {
+    15
+}
+
+fn default_carousel_interval() -> u16 {
+    15
+}
+
+fn default_vis_bars() -> u8 {
+    16
+}
+
+fn default_sensitivity() -> f32 {
+    1.0
+}
+
+fn default_fill_opacity() -> u8 {
+    28
+}
+
 /// Visual layer drawn on top of the background.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -102,6 +139,8 @@ pub enum Layer {
         quota_arc_gap: f32,
         #[serde(default)]
         quota_radius: Option<f32>,
+        #[serde(default)]
+        thermo_color: bool,
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -157,6 +196,8 @@ pub enum Layer {
         color: String,
         track_color: String,
         #[serde(default)]
+        thermo_color: bool,
+        #[serde(default)]
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -201,6 +242,89 @@ pub enum Layer {
         color: String,
         track_color: String,
         #[serde(default)]
+        thermo_color: bool,
+        #[serde(default)]
+        backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
+    },
+    Sparkline {
+        id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
+        sensor_id: String,
+        #[serde(default)]
+        label: String,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: String,
+        #[serde(default = "default_fill_opacity")]
+        fill_opacity: u8,
+        #[serde(default = "default_true")]
+        show_value: bool,
+        #[serde(default)]
+        thermo_color: bool,
+        #[serde(default = "default_font_family")]
+        font_family: String,
+        #[serde(default = "default_font_weight")]
+        font_weight: u16,
+        font_size: f32,
+        #[serde(default)]
+        backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
+    },
+    AudioVisualizer {
+        id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
+        #[serde(default)]
+        style: AudioVisStyle,
+        #[serde(default = "default_vis_bars")]
+        bars: u8,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: String,
+        #[serde(default)]
+        secondary_color: Option<String>,
+        #[serde(default = "default_sensitivity")]
+        sensitivity: f32,
+        #[serde(default)]
+        backdrop: bool,
+        #[serde(default)]
+        backdrop_color: Option<String>,
+        #[serde(default)]
+        backdrop_opacity: Option<u8>,
+    },
+    AnalogClock {
+        id: String,
+        #[serde(default)]
+        locked: bool,
+        #[serde(default)]
+        rotation: f32,
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: String,
+        #[serde(default)]
+        accent_color: Option<String>,
+        #[serde(default = "default_true")]
+        show_seconds: bool,
+        #[serde(default = "default_true")]
+        show_ticks: bool,
+        #[serde(default)]
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -216,7 +340,10 @@ impl Layer {
             | Self::Text { rotation, .. }
             | Self::RingGauge { rotation, .. }
             | Self::BarGauge { rotation, .. }
-            | Self::Music { rotation, .. } => rotation.rem_euclid(360.0),
+            | Self::Music { rotation, .. }
+            | Self::Sparkline { rotation, .. }
+            | Self::AudioVisualizer { rotation, .. }
+            | Self::AnalogClock { rotation, .. } => rotation.rem_euclid(360.0),
         }
     }
 
@@ -226,7 +353,10 @@ impl Layer {
             | Self::Text { id, .. }
             | Self::RingGauge { id, .. }
             | Self::BarGauge { id, .. }
-            | Self::Music { id, .. } => id,
+            | Self::Music { id, .. }
+            | Self::Sparkline { id, .. }
+            | Self::AudioVisualizer { id, .. }
+            | Self::AnalogClock { id, .. } => id,
         }
     }
 }
@@ -309,6 +439,7 @@ impl Theme {
                     max_value: 100.0,
                     color: "#7AD3FF".into(),
                     track_color: "#FFFFFF24".into(),
+                    thermo_color: false,
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -341,6 +472,7 @@ impl Theme {
                     quota_inner_offset_y: 0.0,
                     quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
                     quota_radius: None,
+                    thermo_color: false,
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -364,6 +496,7 @@ impl Theme {
                     max_value: 95.0,
                     color: "#FFB020".into(),
                     track_color: "#FFFFFF24".into(),
+                    thermo_color: false,
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -396,6 +529,7 @@ impl Theme {
                     quota_inner_offset_y: 0.0,
                     quota_arc_gap: DEFAULT_QUOTA_ARC_GAP,
                     quota_radius: None,
+                    thermo_color: false,
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -413,6 +547,7 @@ impl Theme {
                     max_value: 100.0,
                     color: "#5DD39E".into(),
                     track_color: "#FFFFFF24".into(),
+                    thermo_color: false,
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -439,6 +574,28 @@ pub struct AppSettings {
     pub paused: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub night_mode_enabled: bool,
+    #[serde(default = "default_night_start")]
+    pub night_start_hour: u8,
+    #[serde(default = "default_night_end")]
+    pub night_end_hour: u8,
+    #[serde(default = "default_night_brightness")]
+    pub night_brightness: u8,
+    #[serde(default)]
+    pub idle_sleep_minutes: u16,
+    #[serde(default)]
+    pub carousel_enabled: bool,
+    #[serde(default = "default_carousel_interval")]
+    pub carousel_interval_secs: u16,
+    #[serde(default)]
+    pub carousel_theme_ids: Vec<String>,
+    #[serde(default)]
+    pub game_profile_enabled: bool,
+    #[serde(default)]
+    pub game_theme_id: Option<String>,
+    #[serde(default)]
+    pub weather_city: String,
 }
 
 impl Default for AppSettings {
@@ -453,6 +610,17 @@ impl Default for AppSettings {
             screen_off: false,
             paused: false,
             auto_check_updates: true,
+            night_mode_enabled: false,
+            night_start_hour: 23,
+            night_end_hour: 8,
+            night_brightness: 15,
+            idle_sleep_minutes: 0,
+            carousel_enabled: false,
+            carousel_interval_secs: 15,
+            carousel_theme_ids: Vec::new(),
+            game_profile_enabled: false,
+            game_theme_id: None,
+            weather_city: String::new(),
         }
     }
 }

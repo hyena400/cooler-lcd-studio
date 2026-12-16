@@ -11,8 +11,10 @@ import {
   applyTheme,
   checkForUpdates,
   deleteTheme,
+  exportThemeFile,
   previewLayers,
   getBootstrapState,
+  importThemeFile,
   installUpdate,
   isTauriRuntime,
   importTrccTheme,
@@ -234,12 +236,64 @@ export function App() {
     });
   };
 
-  const handleAddLayer = (kind: 'text' | 'music' | 'clock') => {
+  const handleAddLayer = (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock') => {
     const id = `${kind}-${Date.now()}`;
     const cx = Math.round(status.width / 2);
     const cy = Math.round(status.height / 2);
     let layer: Layer;
     switch (kind) {
+      case 'sparkline':
+        layer = {
+          kind: 'sparkline',
+          id,
+          sensor_id: 'cpu.temp',
+          label: 'CPU',
+          x: Math.round((status.width - 220) / 2),
+          y: Math.round((status.height - 96) / 2),
+          width: 220,
+          height: 96,
+          color: '#7AD3FF',
+          fill_opacity: 28,
+          show_value: true,
+          thermo_color: false,
+          font_size: 16,
+          font_family: 'segoe_ui',
+          font_weight: 700,
+          backdrop: true,
+          backdrop_opacity: 65,
+        };
+        break;
+      case 'audio_visualizer':
+        layer = {
+          kind: 'audio_visualizer',
+          id,
+          style: 'bars',
+          bars: 14,
+          x: Math.round((status.width - 260) / 2),
+          y: Math.round(status.height - 110),
+          width: 260,
+          height: 72,
+          color: '#7AD3FF',
+          secondary_color: '#5EE3A8',
+          sensitivity: 1.0,
+          backdrop: false,
+        };
+        break;
+      case 'analog_clock':
+        layer = {
+          kind: 'analog_clock',
+          id,
+          x: cx,
+          y: cy,
+          radius: 76,
+          color: '#F4EFE6',
+          accent_color: '#7AD3FF',
+          show_seconds: true,
+          show_ticks: true,
+          backdrop: true,
+          backdrop_opacity: 55,
+        };
+        break;
       case 'text':
         layer = {
           kind: 'text',
@@ -392,6 +446,19 @@ export function App() {
     setThemes((prev) => [imported, ...prev.filter((t) => t.id !== imported.id)]);
   };
 
+  const handleExportTheme = async () => {
+    await exportThemeFile(draft.id, draft.name);
+  };
+
+  const handleImportThemeJson = async () => {
+    const imported = await importThemeFile();
+    if (!imported) return;
+    savedTheme.current = imported;
+    setDraft(imported);
+    setSelectedLayerId(imported.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+    setThemes((prev) => [imported, ...prev.filter((t) => t.id !== imported.id)]);
+  };
+
   const handleTogglePause = async () => {
     const next = await setPaused(!status.paused);
     setStatus((prev) => ({ ...prev, paused: next }));
@@ -487,6 +554,8 @@ export function App() {
           }}
           onDeleteTheme={setThemeToDelete}
           onImportTrcc={() => run(handleImportTrcc)}
+          onExportTheme={() => run(handleExportTheme)}
+          onImportThemeJson={() => run(handleImportThemeJson)}
         />
 
         <ScreenStage
@@ -547,6 +616,7 @@ export function App() {
           appVersion={`v${pkg.version}`}
           sensors={sensors}
           profiles={profiles}
+          themes={themes}
           updateInfo={updateInfo}
           checkingUpdate={checkingUpdate}
           updating={updating}

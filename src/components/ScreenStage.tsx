@@ -4,14 +4,17 @@ import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotate
 import { useRef, useState } from 'react';
 import {
   Activity,
+  AudioWaveform,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Clock3,
   Image as ImageIcon,
   Music,
   Pause,
   Play,
   Sparkles,
+  TrendingUp,
   Type,
 } from 'lucide-react';
 import {
@@ -41,7 +44,7 @@ interface ScreenStageProps {
   onTogglePause: () => void;
   onStepFrame: (delta: number) => void;
   onAddSensor: () => void;
-  onAddLayer: (kind: 'text' | 'music' | 'clock') => void;
+  onAddLayer: (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock') => void;
   onAddAiQuotaLayer: (service: 'chatgpt' | 'antigravity' | 'claude') => void;
 }
 
@@ -300,13 +303,17 @@ export function ScreenStage({
         snapTargetsY.push(Math.round(ob.top + ob.height / 2));
       }
 
-      const refX = orig.kind === 'bar_gauge' ? nextX + orig.width / 2 : nextX;
-      const refY = orig.kind === 'bar_gauge' ? nextY + orig.height / 2 : nextY;
+      const isTopLeft =
+        orig.kind === 'bar_gauge' ||
+        orig.kind === 'sparkline' ||
+        (orig.kind === 'audio_visualizer' && orig.style !== 'ring');
+      const refX = isTopLeft ? nextX + orig.width / 2 : nextX;
+      const refY = isTopLeft ? nextY + orig.height / 2 : nextY;
 
       let matchedX: number | null = null;
       for (const tx of snapTargetsX) {
         if (Math.abs(refX - tx) <= SNAP_THRESHOLD) {
-          nextX = orig.kind === 'bar_gauge' ? Math.round(tx - orig.width / 2) : tx;
+          nextX = isTopLeft ? Math.round(tx - orig.width / 2) : tx;
           matchedX = tx;
           break;
         }
@@ -315,7 +322,7 @@ export function ScreenStage({
       let matchedY: number | null = null;
       for (const ty of snapTargetsY) {
         if (Math.abs(refY - ty) <= SNAP_THRESHOLD) {
-          nextY = orig.kind === 'bar_gauge' ? Math.round(ty - orig.height / 2) : ty;
+          nextY = isTopLeft ? Math.round(ty - orig.height / 2) : ty;
           matchedY = ty;
           break;
         }
@@ -364,6 +371,18 @@ export function ScreenStage({
         const nextW = Math.round(Math.max(30, Math.min(status.width, orig.width + dx)));
         const nextH = Math.round(Math.max(6, Math.min(80, orig.height + dy)));
         onUpdateLayer({ ...orig, width: nextW, height: nextH });
+        break;
+      }
+      case 'sparkline':
+      case 'audio_visualizer': {
+        const nextW = Math.round(Math.max(60, Math.min(status.width, orig.width + dx)));
+        const nextH = Math.round(Math.max(32, Math.min(status.height, orig.height + dy)));
+        onUpdateLayer({ ...orig, width: nextW, height: nextH });
+        break;
+      }
+      case 'analog_clock': {
+        const nextRadius = Math.round(Math.max(24, Math.min(220, orig.radius + delta * 0.65)));
+        onUpdateLayer({ ...orig, radius: nextRadius });
         break;
       }
     }
@@ -601,6 +620,49 @@ export function ScreenStage({
         </g>
       );
     }
+    if (layer.kind === 'sparkline') {
+      return (
+        <g key={layer.id}>
+          <polyline
+            points={`${layer.x + 8},${layer.y + layer.height - 10} ${layer.x + layer.width * 0.35},${layer.y + layer.height * 0.55} ${layer.x + layer.width * 0.7},${layer.y + layer.height * 0.65} ${layer.x + layer.width - 8},${layer.y + layer.height * 0.35}`}
+            fill="none"
+            stroke={layer.color}
+            strokeWidth={2.5}
+          />
+        </g>
+      );
+    }
+    if (layer.kind === 'audio_visualizer') {
+      const bars = Math.max(6, Math.min(16, layer.bars ?? 12));
+      const bw = Math.max(3, (layer.width - (bars - 1) * 4) / bars);
+      return (
+        <g key={layer.id}>
+          {Array.from({ length: bars }, (_, i) => {
+            const h = layer.height * (0.25 + 0.65 * Math.abs(Math.sin(i * 0.8 + 1)));
+            return (
+              <rect
+                key={i}
+                x={layer.x + i * (bw + 4)}
+                y={layer.y + layer.height - h}
+                width={bw}
+                height={h}
+                rx={bw / 2}
+                fill={layer.color}
+              />
+            );
+          })}
+        </g>
+      );
+    }
+    if (layer.kind === 'analog_clock') {
+      return (
+        <g key={layer.id}>
+          <circle cx={layer.x} cy={layer.y} r={layer.radius} fill="none" stroke="#ffffff40" strokeWidth={2} />
+          <line x1={layer.x} y1={layer.y} x2={layer.x} y2={layer.y - layer.radius * 0.65} stroke={layer.color} strokeWidth={3} strokeLinecap="round" />
+          <line x1={layer.x} y1={layer.y} x2={layer.x + layer.radius * 0.45} y2={layer.y} stroke={layer.color} strokeWidth={3.5} strokeLinecap="round" />
+        </g>
+      );
+    }
     return (
       <g key={layer.id}>
         <text
@@ -831,17 +893,29 @@ export function ScreenStage({
           <Activity size={13} />
           + {t("Сенсор")}
         </button>
-        <button type="button" className="dock-btn" onClick={() => onAddLayer('text')}>
-          <Type size={13} />
-          + {t("Текст")}
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('sparkline')}>
+          <TrendingUp size={13} />
+          + {t("График")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('audio_visualizer')}>
+          <AudioWaveform size={13} />
+          + {t("Эквалайзер")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('analog_clock')}>
+          <Clock3 size={13} />
+          + {t("Стрелки")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('clock')}>
+          <Clock size={13} />
+          + {t("Время")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('music')}>
           <Music size={13} />
           + {t("Музыка")}
         </button>
-        <button type="button" className="dock-btn" onClick={() => onAddLayer('clock')}>
-          <Clock size={13} />
-          + {t("Время")}
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('text')}>
+          <Type size={13} />
+          + {t("Текст")}
         </button>
         <span className="dock-divider" aria-hidden="true" />
         <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('chatgpt')}>

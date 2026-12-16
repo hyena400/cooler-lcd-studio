@@ -1,20 +1,23 @@
+pub mod audio;
 pub mod gpu;
 pub mod music;
 pub mod pawnio;
 pub mod pdh;
+pub mod weather;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sysinfo::{Components, Disks, ProcessesToUpdate, System};
+use sysinfo::{Components, Disks, Networks, ProcessesToUpdate, System};
 
 use crate::sensors::gpu::UniversalGpuReader;
 use crate::sensors::pawnio::PawnIoCpuTemp;
 use crate::sensors::pdh::TaskManagerCounters;
+use crate::sensors::weather::WeatherReader;
 
 pub(crate) const CLOCK_SENSOR_ID: &str = "system.time";
 
@@ -79,6 +82,10 @@ pub struct SensorSnapshot {
     pub running_providers: Vec<String>,
     #[serde(default)]
     pub music: Option<music::Playback>,
+    #[serde(default)]
+    pub audio_bands: [f32; 16],
+    #[serde(default)]
+    pub history: HashMap<String, Vec<f32>>,
     pub quota_from_file: bool,
     pub quota_error: Option<String>,
 }
@@ -101,32 +108,40 @@ impl SensorSnapshot {
 }
 
 /// Controls which expensive OS/external sensor queries are needed for the current tick.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SensorDemand {
     pub need_gpu: bool,
     pub need_ai: bool,
     pub need_disk: bool,
+    pub need_network: bool,
+    pub weather_city: String,
 }
 
 impl SensorDemand {
-    pub const fn all() -> Self {
+    pub fn all() -> Self {
         Self {
             need_gpu: true,
             need_ai: true,
             need_disk: true,
+            need_network: true,
+            weather_city: String::new(),
         }
     }
 }
 
-/// Collects live CPU, GPU, RAM, and disk metrics without requiring admin privileges.
+/// Collects live CPU, GPU, RAM, disk, network, and weather metrics without requiring admin privileges.
 pub struct SensorCollector {
     sys: System,
     components: Components,
     disks: Disks,
+    networks: Networks,
+    last_net_sample: Instant,
     pawnio: Option<PawnIoCpuTemp>,
     pdh: Option<TaskManagerCounters>,
     gpu: UniversalGpuReader,
     nvidia: NvidiaReader,
+    weather: WeatherReader,
+    history: HashMap<String, VecDeque<f32>>,
     cpu_external_temp: Option<(std::time::Instant, Option<f32>)>,
     cpu_external_updates: Option<std::sync::mpsc::Receiver<(std::time::Instant, Option<f32>)>>,
     quota_file_path: Option<PathBuf>,
@@ -141,6 +156,7 @@ impl SensorCollector {
         sys.refresh_all();
         let components = Components::new_with_refreshed_list();
         let disks = Disks::new_with_refreshed_list();
+        let networks = Networks::new_with_refreshed_list();
         let pawnio = PawnIoCpuTemp::try_open();
         let pdh = TaskManagerCounters::try_open();
         let gpu = UniversalGpuReader::open();
@@ -148,10 +164,14 @@ impl SensorCollector {
             sys,
             components,
             disks,
+            networks,
+            last_net_sample: Instant::now(),
             pawnio,
             pdh,
             gpu,
             nvidia: NvidiaReader::start(),
+            weather: WeatherReader::new(),
+            history: HashMap::new(),
             cpu_external_temp: None,
             cpu_external_updates: None,
             quota_file_path,
@@ -371,6 +391,65 @@ impl SensorCollector {
             }
         }
 
+        // Network download/upload speed (MB/s)
+        if demand.need_network {
+            let dt = self.last_net_sample.elapsed().as_secs_f64().max(0.2);
+            self.last_net_sample = Instant::now();
+            self.networks.refresh(false);
+            let mut rx_bytes: u64 = 0;
+            let mut tx_bytes: u64 = 0;
+            for (_iface, data) in self.networks.iter() {
+                rx_bytes = rx_bytes.saturating_add(data.received());
+                tx_bytes = tx_bytes.saturating_add(data.transmitted());
+            }
+            let down_mb = (rx_bytes as f64 / (1024.0 * 1024.0) / dt) as f32;
+            let up_mb = (tx_bytes as f64 / (1024.0 * 1024.0) / dt) as f32;
+            readings.push(SensorReading {
+                id: "net.down".into(),
+                name: "Интернет ↓".into(),
+                category: SensorCategory::System,
+                value: down_mb,
+                unit: "МБ/с".into(),
+                display_text: Some(format!("{down_mb:.1} МБ/с")),
+            });
+            readings.push(SensorReading {
+                id: "net.up".into(),
+                name: "Интернет ↑".into(),
+                category: SensorCategory::System,
+                value: up_mb,
+                unit: "МБ/с".into(),
+                display_text: Some(format!("{up_mb:.1} МБ/с")),
+            });
+        }
+
+        // Weather (Open-Meteo, 15-min cache, only when city is set)
+        if let Some(w) = self.weather.sample(&demand.weather_city) {
+            readings.push(SensorReading {
+                id: "weather.temp".into(),
+                name: "Погода".into(),
+                category: SensorCategory::System,
+                value: w.temp_c,
+                unit: "°C".into(),
+                display_text: Some(w.summary),
+            });
+        }
+
+        // Record 60-sample rolling history for Sparkline widgets
+        for r in &readings {
+            if r.category != SensorCategory::Ai && r.id != CLOCK_SENSOR_ID {
+                let buf = self.history.entry(r.id.clone()).or_default();
+                if buf.len() >= 60 {
+                    buf.pop_front();
+                }
+                buf.push_back(r.value);
+            }
+        }
+        let history: HashMap<String, Vec<f32>> = self
+            .history
+            .iter()
+            .map(|(k, v)| (k.clone(), v.iter().copied().collect()))
+            .collect();
+
         #[cfg(windows)]
         readings.push(local_clock_reading());
 
@@ -396,6 +475,8 @@ impl SensorCollector {
             readings,
             running_providers,
             music: None,
+            audio_bands: [0.0; 16],
+            history,
             quota_from_file: self.cached_external_quota.is_some(),
             quota_error: self.quota_error.clone(),
         }

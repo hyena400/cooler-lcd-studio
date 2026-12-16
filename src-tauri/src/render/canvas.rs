@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use image::codecs::jpeg::JpegEncoder;
 use image::{imageops, ExtendedColorType, RgbaImage};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke,
+    Color, FillRule, FilterQuality, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke,
     Transform,
 };
 
@@ -15,7 +15,7 @@ use crate::render::fonts::{
     centered_text_bounds, draw_text_centered, draw_text_centered_faded, load_font, measure_text,
 };
 use crate::sensors::{SensorSnapshot, CLOCK_SENSOR_ID};
-use crate::theme::{BackgroundFit, GaugeStyle, Layer, QuotaShape, Theme};
+use crate::theme::{AudioVisStyle, BackgroundFit, GaugeStyle, Layer, QuotaShape, Theme};
 
 const JPEG_QUALITY: u8 = 96;
 
@@ -288,7 +288,10 @@ pub fn measure_layers(
             | Layer::Text { x, y, .. }
             | Layer::RingGauge { x, y, .. }
             | Layer::BarGauge { x, y, .. }
-            | Layer::Music { x, y, .. } => (x, y),
+            | Layer::Music { x, y, .. }
+            | Layer::Sparkline { x, y, .. }
+            | Layer::AudioVisualizer { x, y, .. }
+            | Layer::AnalogClock { x, y, .. } => (x, y),
         };
         if right > left && bottom > top {
             boxes.insert(
@@ -408,6 +411,21 @@ fn has_backdrop(layer: &Layer) -> bool {
             ..
         }
         | Layer::BarGauge {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::Sparkline {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::AudioVisualizer {
+            backdrop,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::AnalogClock {
             backdrop,
             backdrop_opacity,
             ..
@@ -691,6 +709,7 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
             quota_inner_offset_y,
             quota_arc_gap,
             quota_radius,
+            thermo_color,
             ..
         } => {
             let text = sensor_text(
@@ -814,6 +833,21 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
             let (w, h) = (w + 34.0, h + 24.0);
             (-w * 0.5, -h * 0.5, w, h)
         }
+        Layer::Sparkline { width, height, .. } => (0.0, 0.0, *width, *height),
+        Layer::AudioVisualizer {
+            style,
+            width,
+            height,
+            ..
+        } => {
+            if matches!(style, AudioVisStyle::Ring) {
+                let d = width.min(*height);
+                (-d * 0.5, -d * 0.5, d, d)
+            } else {
+                (0.0, 0.0, *width, *height)
+            }
+        }
+        Layer::AnalogClock { radius, .. } => (-radius, -radius, radius * 2.0, radius * 2.0),
     }
 }
 
@@ -871,9 +905,14 @@ fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -
                 *radius *= scale;
                 *thickness *= scale;
             }
-            Layer::BarGauge { width, height, .. } => {
+            Layer::BarGauge { width, height, .. }
+            | Layer::Sparkline { width, height, .. }
+            | Layer::AudioVisualizer { width, height, .. } => {
                 *width *= scale;
                 *height *= scale;
+            }
+            Layer::AnalogClock { radius, .. } => {
+                *radius = (*radius * scale).max(20.0);
             }
         }
     }
@@ -890,7 +929,10 @@ fn anchor_mut(layer: &mut Layer) -> (&mut f32, &mut f32) {
         | Layer::Text { x, y, .. }
         | Layer::RingGauge { x, y, .. }
         | Layer::BarGauge { x, y, .. }
-        | Layer::Music { x, y, .. } => (x, y),
+        | Layer::Music { x, y, .. }
+        | Layer::Sparkline { x, y, .. }
+        | Layer::AudioVisualizer { x, y, .. }
+        | Layer::AnalogClock { x, y, .. } => (x, y),
     }
 }
 
@@ -929,12 +971,36 @@ fn clock_colon_opacity(elapsed: Duration) -> f32 {
 }
 
 fn ring_progress_color<'a>(sensors: &SensorSnapshot, sensor_id: &str, normal: &'a str) -> &'a str {
-    let high = sensors.get(sensor_id).is_some_and(|reading| {
-        reading.category != crate::sensors::SensorCategory::Ai
-            && matches!(reading.unit.as_str(), "%" | "°C")
-            && reading.value > 90.0
-    });
-    if high {
+    resolve_thermo_color(sensors, sensor_id, normal, false)
+}
+
+fn resolve_thermo_color<'a>(
+    sensors: &SensorSnapshot,
+    sensor_id: &str,
+    normal: &'a str,
+    thermo_color: bool,
+) -> &'a str {
+    let Some(reading) = sensors.get(sensor_id) else {
+        return normal;
+    };
+    if reading.category == crate::sensors::SensorCategory::Ai {
+        return normal;
+    }
+    if thermo_color {
+        let v = reading.value;
+        return if v >= 85.0 {
+            "#FF4D58"
+        } else if v >= 72.0 {
+            "#FF8C42"
+        } else if v >= 58.0 {
+            "#FFB020"
+        } else if v >= 45.0 {
+            "#7AD3FF"
+        } else {
+            "#5EE3A8"
+        };
+    }
+    if matches!(reading.unit.as_str(), "%" | "°C") && reading.value > 90.0 {
         "#FF4D58"
     } else {
         normal
@@ -945,10 +1011,11 @@ fn layer_is_visible(layer: &Layer, sensors: &SensorSnapshot) -> bool {
     match layer {
         Layer::SensorValue { sensor_id, .. }
         | Layer::RingGauge { sensor_id, .. }
-        | Layer::BarGauge { sensor_id, .. } => {
+        | Layer::BarGauge { sensor_id, .. }
+        | Layer::Sparkline { sensor_id, .. } => {
             !sensor_id.starts_with("ai.") || sensors.get(sensor_id).is_some()
         }
-        Layer::Text { .. } => true,
+        Layer::Text { .. } | Layer::AudioVisualizer { .. } | Layer::AnalogClock { .. } => true,
         Layer::Music { .. } => sensors.music.is_some(),
     }
 }
@@ -1058,6 +1125,30 @@ fn widget_backdrop(
             ..
         }
         | Layer::BarGauge {
+            x,
+            y,
+            backdrop: true,
+            backdrop_color,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::Sparkline {
+            x,
+            y,
+            backdrop: true,
+            backdrop_color,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::AudioVisualizer {
+            x,
+            y,
+            backdrop: true,
+            backdrop_color,
+            backdrop_opacity,
+            ..
+        }
+        | Layer::AnalogClock {
             x,
             y,
             backdrop: true,
@@ -1241,10 +1332,12 @@ fn draw_layer_content(
             max_value,
             color,
             track_color,
+            thermo_color,
             ..
         } => {
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
             let pct = ((val - min_value) / (max_value - min_value).max(0.001)).clamp(0.0, 1.0);
+            let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
 
             draw_backdrop(pixmap);
 
@@ -1273,7 +1366,7 @@ fn draw_layer_content(
                     *thickness,
                     start_deg,
                     start_deg + sweep_deg * pct,
-                    ring_progress_color(sensors, sensor_id, color),
+                    active_color,
                 );
             }
             if let Some(reading) = sensors.get(sensor_id).filter(|_| *show_percent) {
@@ -1331,10 +1424,12 @@ fn draw_layer_content(
             max_value,
             color,
             track_color,
+            thermo_color,
             ..
         } => {
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
             let pct = ((val - min_value) / (max_value - min_value).max(0.001)).clamp(0.0, 1.0);
+            let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
 
             draw_backdrop(pixmap);
             fill_rounded_rect(pixmap, *x, *y, *width, *height, *height * 0.5, track_color);
@@ -1346,7 +1441,7 @@ fn draw_layer_content(
                     (*width * pct).max(*height * 0.6),
                     *height,
                     *height * 0.5,
-                    color,
+                    active_color,
                 );
             }
         }
@@ -1375,6 +1470,7 @@ fn draw_layer_content(
             quota_inner_offset_y,
             quota_arc_gap,
             quota_radius,
+            thermo_color,
             ..
         } => {
             let text = sensor_text(
@@ -1683,6 +1779,7 @@ fn draw_layer_content(
                         .unwrap_or_default();
                     (':', clock_colon_opacity(elapsed))
                 });
+                let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
                 draw_text_centered_faded(
                     pixmap,
                     &text,
@@ -1691,7 +1788,7 @@ fn draw_layer_content(
                     *font_size,
                     font_family,
                     *font_weight,
-                    color,
+                    active_color,
                     faded,
                 );
                 if let Some(weekly_pct) = weekly_percent {
@@ -1755,6 +1852,284 @@ fn draw_layer_content(
                 *font_weight,
                 color,
             );
+        }
+        Layer::Sparkline {
+            sensor_id,
+            label,
+            x,
+            y,
+            width,
+            height,
+            color,
+            fill_opacity,
+            show_value,
+            thermo_color,
+            font_family,
+            font_weight,
+            font_size,
+            ..
+        } => {
+            draw_backdrop(pixmap);
+            let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
+            let samples = sensors
+                .history
+                .get(sensor_id)
+                .filter(|v| v.len() >= 2)
+                .cloned()
+                .unwrap_or_else(|| {
+                    let cur = sensors.value_of(sensor_id).unwrap_or(40.0);
+                    vec![cur, cur]
+                });
+            let min_v = samples.iter().copied().fold(f32::INFINITY, f32::min).min(0.0);
+            let max_v = samples
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max)
+                .max(min_v + 10.0);
+            let header_h = if *show_value || !label.trim().is_empty() {
+                (*font_size * 1.15).clamp(14.0, *height * 0.42)
+            } else {
+                0.0
+            };
+            let gx = *x + 6.0;
+            let gy = *y + header_h + 4.0;
+            let gw = (*width - 12.0).max(12.0);
+            let gh = (*height - header_h - 10.0).max(10.0);
+
+            fill_rounded_rect(pixmap, gx, gy + gh - 1.0, gw, 1.5, 0.75, "#FFFFFF24");
+
+            let count = samples.len().max(2);
+            let mut line_pb = PathBuilder::new();
+            let mut fill_pb = PathBuilder::new();
+            for (idx, &val) in samples.iter().enumerate() {
+                let px = gx + (idx as f32 / (count - 1) as f32) * gw;
+                let norm = ((val - min_v) / (max_v - min_v).max(0.001)).clamp(0.0, 1.0);
+                let py = gy + gh - norm * gh;
+                if idx == 0 {
+                    line_pb.move_to(px, py);
+                    fill_pb.move_to(px, gy + gh);
+                    fill_pb.line_to(px, py);
+                } else {
+                    line_pb.line_to(px, py);
+                    fill_pb.line_to(px, py);
+                }
+            }
+            fill_pb.line_to(gx + gw, gy + gh);
+            fill_pb.close();
+
+            if *fill_opacity > 0 {
+                if let Some(fill_path) = fill_pb.finish() {
+                    let [r, g, b, _] = parse_hex_color(active_color);
+                    let mut paint = Paint::default();
+                    paint.set_color(Color::from_rgba8(
+                        r,
+                        g,
+                        b,
+                        ((*fill_opacity).min(100) as f32 * 2.55) as u8,
+                    ));
+                    paint.anti_alias = true;
+                    pixmap.fill_path(
+                        &fill_path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+
+            if let Some(line_path) = line_pb.finish() {
+                let paint = paint_from_hex(active_color);
+                let stroke = Stroke {
+                    width: 2.5,
+                    line_cap: LineCap::Round,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(&line_path, &paint, &stroke, Transform::identity(), None);
+            }
+
+            if header_h > 0.0 {
+                let title = if label.trim().is_empty() {
+                    sensors
+                        .get(sensor_id)
+                        .map(|r| r.name.as_str())
+                        .unwrap_or("График")
+                } else {
+                    label.as_str()
+                };
+                let value_txt = if *show_value {
+                    sensor_text(sensors, sensor_id, 0, true, false)
+                } else {
+                    String::new()
+                };
+                let combined = if value_txt.is_empty() {
+                    title.to_string()
+                } else {
+                    format!("{title}  {value_txt}")
+                };
+                draw_text_centered(
+                    pixmap,
+                    &combined,
+                    *x + *width * 0.5,
+                    *y + header_h * 0.55,
+                    (*font_size).clamp(10.0, 28.0),
+                    font_family,
+                    *font_weight,
+                    active_color,
+                );
+            }
+        }
+        Layer::AudioVisualizer {
+            style,
+            bars,
+            x,
+            y,
+            width,
+            height,
+            color,
+            secondary_color,
+            sensitivity,
+            ..
+        } => {
+            draw_backdrop(pixmap);
+            let bar_count = (*bars as usize).clamp(6, 16);
+            let sens = (*sensitivity).clamp(0.3, 2.5);
+            let [r1, g1, b1, _] = parse_hex_color(color);
+            let [r2, g2, b2, _] = parse_hex_color(secondary_color.as_deref().unwrap_or(color));
+
+            match style {
+                AudioVisStyle::Bars | AudioVisStyle::Mirror => {
+                    let gap = 4.0f32;
+                    let total_gap = gap * (bar_count.saturating_sub(1) as f32);
+                    let bw = ((*width - total_gap) / bar_count as f32).max(3.0);
+                    for i in 0..bar_count {
+                        let t = if bar_count > 1 {
+                            i as f32 / (bar_count - 1) as f32
+                        } else {
+                            0.0
+                        };
+                        let level = (sensors.audio_bands[i % 16] * sens).clamp(0.06, 1.0);
+                        let bh = (*height * level).max(4.0);
+                        let bx = *x + i as f32 * (bw + gap);
+                        let by = match style {
+                            AudioVisStyle::Mirror => *y + (*height - bh) * 0.5,
+                            _ => *y + *height - bh,
+                        };
+                        let hex = format!(
+                            "#{:02X}{:02X}{:02X}",
+                            (r1 as f32 + (r2 as f32 - r1 as f32) * t) as u8,
+                            (g1 as f32 + (g2 as f32 - g1 as f32) * t) as u8,
+                            (b1 as f32 + (b2 as f32 - b1 as f32) * t) as u8
+                        );
+                        fill_rounded_rect(pixmap, bx, by, bw, bh, bw * 0.45, &hex);
+                    }
+                }
+                AudioVisStyle::Ring => {
+                    let radius = (width.min(*height) * 0.34).max(16.0);
+                    let max_len = (width.min(*height) * 0.16).max(6.0);
+                    for i in 0..bar_count {
+                        let angle = (i as f32 / bar_count as f32) * std::f32::consts::TAU
+                            - std::f32::consts::FRAC_PI_2;
+                        let level = (sensors.audio_bands[i % 16] * sens).clamp(0.08, 1.0);
+                        let len = max_len * level;
+                        let x1 = *x + angle.cos() * radius;
+                        let y1 = *y + angle.sin() * radius;
+                        let x2 = *x + angle.cos() * (radius + len);
+                        let y2 = *y + angle.sin() * (radius + len);
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(x1, y1);
+                        pb.line_to(x2, y2);
+                        if let Some(path) = pb.finish() {
+                            let t = i as f32 / bar_count as f32;
+                            let mut paint = Paint::default();
+                            paint.set_color(Color::from_rgba8(
+                                (r1 as f32 + (r2 as f32 - r1 as f32) * t) as u8,
+                                (g1 as f32 + (g2 as f32 - g1 as f32) * t) as u8,
+                                (b1 as f32 + (b2 as f32 - b1 as f32) * t) as u8,
+                                255,
+                            ));
+                            paint.anti_alias = true;
+                            let stroke = Stroke {
+                                width: 4.0,
+                                line_cap: LineCap::Round,
+                                ..Stroke::default()
+                            };
+                            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                        }
+                    }
+                }
+            }
+        }
+        Layer::AnalogClock {
+            x,
+            y,
+            radius,
+            color,
+            accent_color,
+            show_seconds,
+            show_ticks,
+            ..
+        } => {
+            draw_backdrop(pixmap);
+            let r = (*radius).max(20.0);
+            let accent = accent_color.as_deref().unwrap_or("#7AD3FF");
+
+            draw_arc(pixmap, *x, *y, r - 2.0, 2.5, 0.0, 360.0, "#FFFFFF38");
+
+            if *show_ticks {
+                for i in 0..12 {
+                    let angle = (i as f32 / 12.0) * std::f32::consts::TAU
+                        - std::f32::consts::FRAC_PI_2;
+                    let major = i % 3 == 0;
+                    let inner = r - if major { r * 0.18 } else { r * 0.11 };
+                    let outer = r - 5.0;
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(*x + angle.cos() * inner, *y + angle.sin() * inner);
+                    pb.line_to(*x + angle.cos() * outer, *y + angle.sin() * outer);
+                    if let Some(path) = pb.finish() {
+                        let paint = paint_from_hex(if major { color } else { "#FFFFFF66" });
+                        let stroke = Stroke {
+                            width: if major { 2.5 } else { 1.5 },
+                            line_cap: LineCap::Round,
+                            ..Stroke::default()
+                        };
+                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                    }
+                }
+            }
+
+            let total_secs = sensors.value_of(CLOCK_SENSOR_ID).unwrap_or(0.0) as u32;
+            let secs = (total_secs % 60) as f32;
+            let mins = ((total_secs / 60) % 60) as f32 + secs / 60.0;
+            let hours = ((total_secs / 3600) % 12) as f32 + mins / 60.0;
+
+            let draw_hand =
+                |pixmap: &mut Pixmap, angle_frac: f32, len: f32, width: f32, hex: &str| {
+                    let a = angle_frac * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(*x, *y);
+                    pb.line_to(*x + a.cos() * len, *y + a.sin() * len);
+                    if let Some(path) = pb.finish() {
+                        let paint = paint_from_hex(hex);
+                        let stroke = Stroke {
+                            width,
+                            line_cap: LineCap::Round,
+                            ..Stroke::default()
+                        };
+                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                    }
+                };
+
+            draw_hand(pixmap, hours / 12.0, r * 0.52, (r * 0.065).clamp(2.5, 6.0), color);
+            draw_hand(pixmap, mins / 60.0, r * 0.74, (r * 0.045).clamp(2.0, 4.5), color);
+            if *show_seconds {
+                draw_hand(pixmap, secs / 60.0, r * 0.80, 1.8, accent);
+            }
+            if let Some(dot) = PathBuilder::from_circle(*x, *y, (r * 0.065).clamp(2.5, 6.0)) {
+                let paint = paint_from_hex(accent);
+                pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+            }
         }
     }
 }

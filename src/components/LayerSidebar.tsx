@@ -2,9 +2,12 @@ import { useState } from 'react';
 import { useLocale } from "../lib/i18n";
 import {
   Activity,
+  AudioWaveform,
   Bot,
   Circle,
   Clock,
+  Clock3,
+  Download,
   Film,
   FolderOpen,
   Image as ImageIcon,
@@ -15,7 +18,9 @@ import {
   Music2,
   Palette,
   Trash2,
+  TrendingUp,
   Type,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -42,6 +47,8 @@ interface LayerSidebarProps {
   onSelectTheme: (theme: Theme) => void;
   onDeleteTheme: (theme: Theme) => void;
   onImportTrcc: () => void;
+  onExportTheme: () => void;
+  onImportThemeJson: () => void;
 }
 
 function backgroundLabel(bg: BackgroundSource, t: (message: string) => string): { title: string; isVideo: boolean } {
@@ -73,6 +80,8 @@ export function LayerSidebar({
   onSelectTheme,
   onDeleteTheme,
   onImportTrcc,
+  onExportTheme,
+  onImportThemeJson,
 }: LayerSidebarProps) {
   const { t } = useLocale();
   const [tab, setTab] = useState<'layers' | 'themes'>('layers');
@@ -80,6 +89,8 @@ export function LayerSidebar({
   const formatLive = (layer: Layer): string => {
     if (layer.kind === 'text') return layer.content.slice(0, 10);
     if (layer.kind === 'music') return sensors.music?.source ?? t('Пауза');
+    if (layer.kind === 'audio_visualizer') return t('Звук');
+    if (layer.kind === 'analog_clock') return t('Часы');
     const reading = sensors.readings.find((r) => r.id === layer.sensor_id);
     if (!reading) return '--';
     if (
@@ -96,6 +107,8 @@ export function LayerSidebar({
   const labelOf = (layer: Layer): string => {
     if (layer.kind === 'text') return layer.content.trim() || t('Текст');
     if (layer.kind === 'music') return t('Музыка');
+    if (layer.kind === 'audio_visualizer') return t('Эквалайзер');
+    if (layer.kind === 'analog_clock') return t('Стрелочные часы');
     if ('sensor_id' in layer && layer.sensor_id === CLOCK_SENSOR_ID) return t('Время');
     if (layer.kind === 'sensor_value' && layer.sensor_id.startsWith('ai.')) {
       return layer.label || layer.sensor_id;
@@ -107,7 +120,9 @@ export function LayerSidebar({
         ? layer.style ?? 'horseshoe'
         : layer.kind === 'bar_gauge'
           ? 'bar'
-          : 'value';
+          : layer.kind === 'sparkline'
+            ? 'sparkline'
+            : 'value';
     const shapeLabel = SENSOR_SHAPES.find(([id]) => id === shape)?.[1];
     return shapeLabel ? `${name} · ${t(shapeLabel)}` : name;
   };
@@ -172,6 +187,9 @@ export function LayerSidebar({
                     {layer.kind === 'music' && <Music2 size={13} />}
                     {layer.kind === 'ring_gauge' && <Circle size={13} />}
                     {layer.kind === 'bar_gauge' && <Minus size={13} />}
+                    {layer.kind === 'sparkline' && <TrendingUp size={13} />}
+                    {layer.kind === 'audio_visualizer' && <AudioWaveform size={13} />}
+                    {layer.kind === 'analog_clock' && <Clock3 size={13} />}
                     <span title={label}>{label}</span>
                   </span>
                   <span className="layer-meta">
@@ -246,9 +264,17 @@ export function LayerSidebar({
               ))}
             </div>
 
-            <button className="btn" style={{ width: '100%' }} onClick={onImportTrcc}>
-              <FolderOpen size={14} /> {t("Импорт TRCC Theme.zt")}
-            </button>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button className="btn" style={{ width: '100%' }} onClick={onExportTheme}>
+                <Download size={14} /> {t("Сохранить тему в файл")}
+              </button>
+              <button className="btn" style={{ width: '100%' }} onClick={onImportThemeJson}>
+                <Upload size={14} /> {t("Загрузить тему из файла")}
+              </button>
+              <button className="btn" style={{ width: '100%' }} onClick={onImportTrcc}>
+                <FolderOpen size={14} /> {t("Импорт TRCC Theme.zt")}
+              </button>
+            </div>
           </>
         )}
       </div>

@@ -144,12 +144,17 @@ pub fn spawn_engine(
                     let has_disk = layers
                         .iter()
                         .any(|layer| layer_sensor_prefix(layer, "disk."));
+                    let has_net = layers
+                        .iter()
+                        .any(|layer| layer_sensor_prefix(layer, "net."));
                     (
                         show_music,
                         SensorDemand {
                             need_gpu: editor_open || (has_gpu && !state.screen_off),
                             need_ai: has_ai,
                             need_disk: editor_open || has_disk,
+                            need_network: editor_open || has_net,
+                            weather_city: state.settings.weather_city.clone(),
                         },
                     )
                 })
@@ -192,6 +197,11 @@ pub fn spawn_engine(
         let mut last_preview_emit = next_frame - PREVIEW_EMIT_INTERVAL;
         let mut contrast_theme_signature: Option<(String, usize)> = None;
         let mut cached_overlay: Option<(u32, u32, tiny_skia::Pixmap)> = None;
+        let mut audio_sampler = crate::sensors::audio::AudioSpectrumSampler::new();
+        let mut last_carousel_switch = Instant::now();
+        let mut carousel_idx: usize = 0;
+        let mut override_theme_cache: Option<(String, Theme)> = None;
+        let mut prev_effective_theme_id = String::new();
         let started_at = Instant::now();
 
         loop {
@@ -340,8 +350,68 @@ pub fn spawn_engine(
 
             let editor_open = app.get_webview_window("main").is_some();
 
+            // Smart automation: Game auto-switch, Theme Carousel, Night Mode, Idle Sleep
+            let fullscreen_active = is_fullscreen_app_active();
+            let mut theme = theme;
+            let auto_theme_id: Option<String> = if !editor_open
+                && settings.game_profile_enabled
+                && fullscreen_active
+                && settings
+                    .game_theme_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty())
+            {
+                settings.game_theme_id.clone()
+            } else if !editor_open
+                && settings.carousel_enabled
+                && settings.carousel_theme_ids.len() >= 2
+            {
+                let interval = Duration::from_secs(settings.carousel_interval_secs.max(5) as u64);
+                if last_carousel_switch.elapsed() >= interval {
+                    last_carousel_switch = Instant::now();
+                    carousel_idx = (carousel_idx + 1) % settings.carousel_theme_ids.len();
+                }
+                settings
+                    .carousel_theme_ids
+                    .get(carousel_idx % settings.carousel_theme_ids.len())
+                    .cloned()
+            } else {
+                None
+            };
+
+            if let Some(target_id) = auto_theme_id.filter(|id| id != &theme.id) {
+                let cached = override_theme_cache
+                    .as_ref()
+                    .filter(|(id, _)| id == &target_id)
+                    .map(|(_, t)| t.clone());
+                if let Some(t) = cached {
+                    theme = t;
+                } else if let Ok(store) = app.state::<crate::commands::AppState>().store.lock() {
+                    if let Ok(list) = store.list_themes() {
+                        if let Some(found) = list.into_iter().find(|t| t.id == target_id) {
+                            override_theme_cache = Some((target_id, found.clone()));
+                            theme = found;
+                        }
+                    }
+                }
+            }
+            let theme_switched = theme.id != prev_effective_theme_id;
+            if theme_switched {
+                prev_effective_theme_id = theme.id.clone();
+            }
+
+            let night_active = settings.night_mode_enabled
+                && is_night_hour(settings.night_start_hour, settings.night_end_hour);
+            let idle_sleep = settings.idle_sleep_minutes > 0
+                && idle_seconds() >= u64::from(settings.idle_sleep_minutes) * 60;
+            let screen_off = screen_off || idle_sleep || (night_active && settings.night_brightness == 0);
+            if night_active && settings.night_brightness > 0 {
+                theme.brightness = theme.brightness.min(settings.night_brightness);
+            }
+
             // 3. Reload background media if theme background changed
             let bg_reloaded = media_dirty
+                || theme_switched
                 || media.frames.is_empty()
                 || previous_profile.as_ref() != Some(&profile);
             previous_profile = Some(profile.clone());
@@ -364,18 +434,29 @@ pub fn spawn_engine(
             }
 
             // 4. Read latest sensors from dedicated background thread
-            let sensors = shared
+            let mut sensors = shared
                 .lock()
                 .map(|st| st.latest_sensors.clone())
                 .unwrap_or_default();
 
-            let fullscreen_throttled =
-                settings.throttle_on_fullscreen && is_fullscreen_app_active();
+            let has_visualizer = !screen_off
+                && theme
+                    .layers
+                    .iter()
+                    .any(|layer| matches!(layer, Layer::AudioVisualizer { .. }));
+            if has_visualizer {
+                sensors.audio_bands = audio_sampler.sample(sensors.music.is_some());
+            }
+
+            let fullscreen_throttled = settings.throttle_on_fullscreen && fullscreen_active;
             let playing = !paused && !screen_off && media.is_animated() && !fullscreen_throttled;
-            let clock_fading = !screen_off && !fullscreen_throttled
-                && theme.layers.iter().any(|layer| {
-                    matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID)
-                });
+            let clock_fading = !screen_off
+                && !fullscreen_throttled
+                && (has_visualizer
+                    || theme.layers.iter().any(|layer| {
+                        matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID)
+                            || matches!(layer, Layer::AnalogClock { .. })
+                    }));
             let should_advance = playing && !bg_reloaded && tick_start >= next_frame;
             if should_advance || frame_step != 0 {
                 let delta = if frame_step != 0 { frame_step } else { 1 };
@@ -627,9 +708,65 @@ fn layer_sensor_prefix(layer: &Layer, prefix: &str) -> bool {
     match layer {
         Layer::SensorValue { sensor_id, .. }
         | Layer::RingGauge { sensor_id, .. }
-        | Layer::BarGauge { sensor_id, .. } => sensor_id.starts_with(prefix),
+        | Layer::BarGauge { sensor_id, .. }
+        | Layer::Sparkline { sensor_id, .. } => sensor_id.starts_with(prefix),
         _ => false,
     }
+}
+
+#[cfg(windows)]
+fn is_night_hour(start_hour: u8, end_hour: u8) -> bool {
+    let mut time = std::mem::MaybeUninit::uninit();
+    let hour = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(time.as_mut_ptr());
+        time.assume_init().wHour as u8
+    };
+    if start_hour == end_hour {
+        return false;
+    }
+    if start_hour > end_hour {
+        hour >= start_hour || hour < end_hour
+    } else {
+        hour >= start_hour && hour < end_hour
+    }
+}
+
+#[cfg(not(windows))]
+fn is_night_hour(_start_hour: u8, _end_hour: u8) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn idle_seconds() -> u64 {
+    #[repr(C)]
+    struct LastInputInfo {
+        cb_size: u32,
+        dw_time: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(plii: *mut LastInputInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    unsafe {
+        let mut lii = LastInputInfo {
+            cb_size: std::mem::size_of::<LastInputInfo>() as u32,
+            dw_time: 0,
+        };
+        if GetLastInputInfo(&mut lii) == 0 {
+            return 0;
+        }
+        let elapsed_ms = GetTickCount().wrapping_sub(lii.dw_time);
+        u64::from(elapsed_ms / 1000)
+    }
+}
+
+#[cfg(not(windows))]
+fn idle_seconds() -> u64 {
+    0
 }
 
 fn shifted_index(current: usize, delta: i32, count: usize) -> usize {

@@ -440,6 +440,63 @@ pub fn import_theme_json(path: String, state: State<'_, AppState>) -> AppResult<
 }
 
 #[tauri::command]
+pub async fn import_background_media(path: String, app: AppHandle) -> AppResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        use std::io::Read;
+
+        let src = Path::new(&path);
+        if !src.is_file() {
+            return Err(AppError::Theme("Выбранный файл не найден".into()));
+        }
+
+        let media_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("thermalright-lcd"))
+            .join("media");
+        std::fs::create_dir_all(&media_dir)?;
+
+        // Already inside our managed media folder? Reuse as-is.
+        if src.starts_with(&media_dir) {
+            return Ok(path);
+        }
+
+        let meta = std::fs::metadata(src)?;
+        let mut hasher = DefaultHasher::new();
+        meta.len().hash(&mut hasher);
+        if let Ok(mut f) = std::fs::File::open(src) {
+            let mut head = [0u8; 4096];
+            if let Ok(n) = f.read(&mut head) {
+                head[..n].hash(&mut hasher);
+            }
+        }
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("media")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(40)
+            .collect::<String>();
+        let stem = if stem.is_empty() { "media".into() } else { stem };
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        let dest = media_dir.join(format!("{:012x}-{stem}.{ext}", hasher.finish() & 0xFFFF_FFFF_FFFF));
+        if !dest.is_file() {
+            std::fs::copy(src, &dest)?;
+        }
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| AppError::Theme(format!("Ошибка копирования файла: {e}")))?
+}
+
+#[tauri::command]
 pub async fn search_gifs(query: String) -> AppResult<Vec<GifResult>> {
     #[cfg(windows)]
     {
@@ -455,23 +512,24 @@ pub async fn search_gifs(query: String) -> AppResult<Vec<GifResult>> {
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$q = [Uri]::EscapeDataString($env:GIF_QUERY)
-$resp = Invoke-RestMethod -Uri "https://g.tenor.com/v1/search?q=$q&key=LIVDSRZULELA&limit=12&media_filter=minimal" -TimeoutSec 10
+$ua = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' }
+$slug = [Uri]::EscapeDataString(($env:GIF_QUERY.Trim() -replace '\s+', '-'))
+$html = (Invoke-WebRequest -Uri "https://tenor.com/search/$slug-gifs" -UseBasicParsing -TimeoutSec 10 -Headers $ua).Content
+$urls = [regex]::Matches($html, 'https://media[0-9]?\.tenor\.com/[A-Za-z0-9_\-]+/[A-Za-z0-9_\-\.]+\.gif') | ForEach-Object { $_.Value } | Select-Object -Unique | Select-Object -First 15
 $items = @()
-foreach ($r in $resp.results) {
-    $m = $r.media[0]
-    $gif = if ($m.gif.url) { $m.gif.url } elseif ($m.tinygif.url) { $m.tinygif.url } else { $null }
-    $prev = if ($m.tinygif.url) { $m.tinygif.url } else { $gif }
-    if ($gif) {
-        $items += [ordered]@{
-            id = [string]$r.id
-            title = if ($r.content_description) { [string]$r.content_description } else { "GIF" }
-            preview_url = [string]$prev
-            gif_url = [string]$gif
-        }
+$idx = 0
+foreach ($u in $urls) {
+    $idx++
+    $full = $u -replace 'AAAAM/', 'AAAAC/'
+    $name = ([IO.Path]::GetFileNameWithoutExtension($u) -replace '-', ' ')
+    $items += [ordered]@{
+        id = "tenor-$idx"
+        title = if ($name) { $name } else { "GIF $idx" }
+        preview_url = [string]$u
+        gif_url = [string]$full
     }
 }
-ConvertTo-Json -InputObject $items -Compress
+if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject @($items) -Compress }
 "#;
             let output = Command::new("powershell.exe")
                 .args([
@@ -590,6 +648,40 @@ Invoke-WebRequest -Uri $env:GIF_URL -OutFile $env:GIF_OUT -UseBasicParsing -Time
     }
 
     Ok(dest.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn refresh_wireless_batteries(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::sensors::battery::WirelessBattery>> {
+    let found = tauri::async_runtime::spawn_blocking(
+        crate::sensors::battery::scan_all_wireless_batteries,
+    )
+    .await
+    .map_err(|err| AppError::Theme(format!("Ошибка поиска устройств: {err}")))?;
+    if let Ok(mut eng) = state.engine.lock() {
+        eng.latest_sensors
+            .readings
+            .retain(|r| !r.id.starts_with("battery."));
+        for dev in &found {
+            eng.latest_sensors
+                .readings
+                .push(crate::sensors::SensorReading {
+                    id: dev.id.clone(),
+                    name: format!("🔋 {}", dev.name),
+                    category: crate::sensors::SensorCategory::System,
+                    value: dev.percent,
+                    unit: "%".into(),
+                    display_text: Some(if dev.charging {
+                        format!("⚡ {:.0}%", dev.percent)
+                    } else {
+                        format!("{:.0}%", dev.percent)
+                    }),
+                });
+        }
+        eng.render_dirty = true;
+    }
+    Ok(found)
 }
 
 #[tauri::command]

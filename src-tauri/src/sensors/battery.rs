@@ -1,25 +1,29 @@
 //! Wireless peripheral battery monitor (polls every 10 minutes to avoid draining device batteries):
 //! - Universal Bluetooth (BLE & Classic) via Windows PnP `DEVPKEY_Bluetooth_Battery`
 //! - Universal XInput / Xbox Wireless Adapter gamepads via `xinput1_4.dll` (`XInputGetBatteryInformation`)
-//! - Popular 2.4 GHz USB dongles via native Windows HID (`hid.dll` + `setupapi.dll`):
-//!   - Logitech Lightspeed / Bolt / Unifying (VID 0x046D, HID++ 2.0)
-//!   - Razer HyperSpeed (VID 0x1532, 90-byte feature report)
-//!   - SteelSeries Wireless (VID 0x1038)
-//!   - Sony DualSense / DualShock 4 (VID 0x054C)
-//!   - Compx / CX52850 / Nordic 2.4 GHz mice (Attack Shark, VGN/ATK, Ajazz, Darmoshark, etc.)
+//! - 2.4 GHz USB HID dongles via native Windows HID (`HidP_GetCaps` + `OVERLAPPED` `WriteFile`/`ReadFile`):
+//!   - MCHOSE wireless mice (`0x3837`: 1014, 1016, 1018, 102C, 102D, 4028, 1015 — Report 0x4D)
+//!   - MCHOSE wireless headsets (`0x3837`: 6011, 6013, 6045 — Report 0x55 MC protocol)
+//!   - MCHOSE / Compx wireless keyboards (`0x3837:3033`, `0x41E4:2001` — GLW 0x55 / Compx 0x08)
+//!   - Logitech Lightspeed / Bolt / Unifying (`0x046D` — HID++ 2.0)
+//!   - Razer HyperSpeed (`0x1532` — 90-byte feature report)
+//!   - SteelSeries Wireless (`0x1038`)
+//!   - Sony DualSense / DualShock 4 (`0x054C`)
+//!   - Compx / CX52850 / Nordic 2.4 GHz mice (`0x3554`, `0x25A7`, `0x373B`, `0x41E4`)
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60); // 10 minutes
+const POLL_INTERVAL: Duration = Duration::from_secs(60); // 1 min so charger plug-in updates quickly
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WirelessBattery {
     pub id: String,
     pub name: String,
     pub percent: f32,
+    pub charging: bool,
     pub source: String,
 }
 
@@ -44,19 +48,17 @@ impl WirelessBatteryMonitor {
         }
     }
 
+    pub fn force_refresh(&mut self) {
+        self.last_poll = None;
+    }
+
     /// Returns cached wireless device batteries; triggers a background refresh at most once every 10 minutes.
     pub fn sample(&mut self, active: bool) -> Vec<WirelessBattery> {
         if !active {
-            return self
-                .latest
-                .lock()
-                .map(|v| v.clone())
-                .unwrap_or_default();
+            return self.latest.lock().map(|v| v.clone()).unwrap_or_default();
         }
 
-        let due = self
-            .last_poll
-            .map_or(true, |t| t.elapsed() >= POLL_INTERVAL);
+        let due = self.last_poll.map_or(true, |t| t.elapsed() >= POLL_INTERVAL);
         if due
             && self
                 .inflight
@@ -82,10 +84,7 @@ impl WirelessBatteryMonitor {
                 });
         }
 
-        self.latest
-            .lock()
-            .map(|v| v.clone())
-            .unwrap_or_default()
+        self.latest.lock().map(|v| v.clone()).unwrap_or_default()
     }
 }
 
@@ -97,7 +96,6 @@ pub fn scan_all_wireless_batteries() -> Vec<WirelessBattery> {
         results.extend(win::read_bluetooth_batteries());
         results.extend(win::read_hid_dongle_batteries());
 
-        // Deduplicate by id while preserving order
         let mut seen = std::collections::HashSet::new();
         results.retain(|item| seen.insert(item.id.clone()));
         results
@@ -207,6 +205,7 @@ mod win {
                             id: format!("battery.gamepad_{}", idx + 1),
                             name: format!("Геймпад #{}", idx + 1),
                             percent: pct,
+                            charging: false,
                             source: "XInput / Dongle".into(),
                         });
                     }
@@ -238,7 +237,7 @@ foreach ($d in $devs) {
         }
     }
 }
-ConvertTo-Json -InputObject $items -Compress
+if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject @($items) -Compress }
 "#;
         let Ok(output) = Command::new("powershell.exe")
             .args([
@@ -275,13 +274,14 @@ ConvertTo-Json -InputObject $items -Compress
                 id: format!("battery.bt_{}", slugify(&b.name)),
                 name: b.name,
                 percent: b.pct.clamp(0.0, 100.0),
+                charging: false,
                 source: "Bluetooth".into(),
             })
             .collect()
     }
 
     // -------------------------------------------------------------------------
-    // 3. 2.4 GHz USB HID Dongles (Logitech HID++, Razer, SteelSeries, Sony, Compx)
+    // 3. 2.4 GHz USB HID Dongles via `HidP_GetCaps` + OVERLAPPED `WriteFile`/`ReadFile`
     // -------------------------------------------------------------------------
     const DIGCF_PRESENT: u32 = 0x0000_0002;
     const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
@@ -290,7 +290,10 @@ ConvertTo-Json -InputObject $items -Compress
     const FILE_SHARE_READ: u32 = 0x0000_0001;
     const FILE_SHARE_WRITE: u32 = 0x0000_0002;
     const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
     const INVALID_HANDLE: *mut c_void = -1isize as *mut c_void;
+    const ERROR_IO_PENDING: u32 = 997;
+    const WAIT_OBJECT_0: u32 = 0;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -317,15 +320,48 @@ ConvertTo-Json -InputObject $items -Compress
         version_number: u16,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct HidpCaps {
+        usage: u16,
+        usage_page: u16,
+        input_report_byte_length: u16,
+        output_report_byte_length: u16,
+        feature_report_byte_length: u16,
+        reserved: [u16; 17],
+        number_link_collection_nodes: u16,
+        number_input_button_caps: u16,
+        number_input_value_caps: u16,
+        number_input_data_indices: u16,
+        number_output_button_caps: u16,
+        number_output_value_caps: u16,
+        number_output_data_indices: u16,
+        number_feature_button_caps: u16,
+        number_feature_value_caps: u16,
+        number_feature_data_indices: u16,
+    }
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut c_void,
+    }
+
     #[link(name = "hid")]
     extern "system" {
         fn HidD_GetHidGuid(hid_guid: *mut Guid);
         fn HidD_GetAttributes(hid_device: *mut c_void, attributes: *mut HiddAttributes) -> u8;
         fn HidD_GetProductString(hid_device: *mut c_void, buffer: *mut c_void, len: u32) -> u8;
+        fn HidD_GetPreparsedData(hid_device: *mut c_void, preparsed: *mut *mut c_void) -> u8;
+        fn HidD_FreePreparsedData(preparsed: *mut c_void) -> u8;
+        fn HidD_FlushQueue(hid_device: *mut c_void) -> u8;
         fn HidD_SetFeature(hid_device: *mut c_void, report: *const u8, len: u32) -> u8;
         fn HidD_GetFeature(hid_device: *mut c_void, report: *mut u8, len: u32) -> u8;
-        fn HidD_SetOutputReport(hid_device: *mut c_void, report: *const u8, len: u32) -> u8;
         fn HidD_GetInputReport(hid_device: *mut c_void, report: *mut u8, len: u32) -> u8;
+        fn HidP_GetCaps(preparsed: *mut c_void, caps: *mut HidpCaps) -> i32;
     }
 
     #[link(name = "setupapi")]
@@ -365,12 +401,116 @@ ConvertTo-Json -InputObject $items -Compress
             flags_and_attributes: u32,
             template_file: *mut c_void,
         ) -> *mut c_void;
+        fn CreateEventW(
+            attrs: *mut c_void,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn WriteFile(
+            handle: *mut c_void,
+            buf: *const u8,
+            len: u32,
+            written: *mut u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        fn ReadFile(
+            handle: *mut c_void,
+            buf: *mut u8,
+            len: u32,
+            read: *mut u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+        fn GetOverlappedResult(
+            handle: *mut c_void,
+            overlapped: *mut Overlapped,
+            transferred: *mut u32,
+            wait: i32,
+        ) -> i32;
+        fn CancelIoEx(handle: *mut c_void, overlapped: *mut Overlapped) -> i32;
+        fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    unsafe fn hid_write_timeout(handle: *mut c_void, data: &[u8], timeout_ms: u32) -> bool {
+        let ev = CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
+        if ev.is_null() {
+            return false;
+        }
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            h_event: ev,
+        };
+        let mut written = 0u32;
+        let ok = WriteFile(handle, data.as_ptr(), data.len() as u32, &mut written, &mut ov) != 0;
+        let success = if ok {
+            true
+        } else if GetLastError() == ERROR_IO_PENDING {
+            if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
+                GetOverlappedResult(handle, &mut ov, &mut written, 0) != 0
+            } else {
+                CancelIoEx(handle, &mut ov);
+                false
+            }
+        } else {
+            false
+        };
+        CloseHandle(ev);
+        success
+    }
+
+    unsafe fn hid_read_timeout(handle: *mut c_void, buf: &mut [u8], timeout_ms: u32) -> usize {
+        let ev = CreateEventW(ptr::null_mut(), 1, 0, ptr::null());
+        if ev.is_null() {
+            return 0;
+        }
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            h_event: ev,
+        };
+        let mut read = 0u32;
+        let ok = ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut read, &mut ov) != 0;
+        let n = if ok {
+            read as usize
+        } else if GetLastError() == ERROR_IO_PENDING {
+            if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
+                if GetOverlappedResult(handle, &mut ov, &mut read, 0) != 0 {
+                    read as usize
+                } else {
+                    0
+                }
+            } else {
+                CancelIoEx(handle, &mut ov);
+                0
+            }
+        } else {
+            0
+        };
+        CloseHandle(ev);
+        n
+    }
+
+    unsafe fn get_hid_caps(handle: *mut c_void) -> Option<HidpCaps> {
+        let mut preparsed: *mut c_void = ptr::null_mut();
+        if HidD_GetPreparsedData(handle, &mut preparsed) == 0 || preparsed.is_null() {
+            return None;
+        }
+        let mut caps = HidpCaps::default();
+        let ok = HidP_GetCaps(preparsed, &mut caps) >= 0;
+        HidD_FreePreparsedData(preparsed);
+        ok.then_some(caps)
     }
 
     pub fn read_hid_dongle_batteries() -> Vec<WirelessBattery> {
         let mut results = Vec::new();
-        let mut probed_vid_pid = std::collections::HashSet::new();
+        let mut found_vid_pid = std::collections::HashSet::new();
 
         unsafe {
             let mut hid_guid = Guid {
@@ -425,7 +565,6 @@ ConvertTo-Json -InputObject $items -Compress
                 }
 
                 let mut buf = vec![0u8; req_size as usize];
-                // On 64-bit Windows, cbSize of SP_DEVICE_INTERFACE_DETAIL_DATA_W is 8.
                 let cb_size: u32 = if std::mem::size_of::<usize>() == 8 { 8 } else { 6 };
                 buf[0..4].copy_from_slice(&cb_size.to_le_bytes());
 
@@ -448,7 +587,7 @@ ConvertTo-Json -InputObject $items -Compress
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     ptr::null_mut(),
                     OPEN_EXISTING,
-                    0,
+                    FILE_FLAG_OVERLAPPED,
                     ptr::null_mut(),
                 );
                 if handle == INVALID_HANDLE || handle.is_null() {
@@ -465,28 +604,34 @@ ConvertTo-Json -InputObject $items -Compress
                     let vid = attrs.vendor_id;
                     let pid = attrs.product_id;
 
-                    // Only probe known wireless dongle VIDs
-                    if matches!(vid, 0x046D | 0x1532 | 0x054C | 0x1038 | 0x3554 | 0x25A7 | 0x373B)
-                        && !probed_vid_pid.contains(&(vid, pid))
+                    if matches!(
+                        vid,
+                        0x3837 | 0x41E4 | 0x046D | 0x1532 | 0x054C | 0x1038 | 0x3554 | 0x25A7 | 0x373B
+                    ) && !found_vid_pid.contains(&(vid, pid))
                     {
-                        let product = read_product_name(handle)
-                            .unwrap_or_else(|| format!("USB {vid:04X}:{pid:04X}"));
-                        let battery = match vid {
-                            0x1532 => query_razer_battery(handle),
-                            0x046D => query_logitech_hidpp_battery(handle),
-                            0x054C => query_sony_dualsense_battery(handle),
-                            0x1038 => query_steelseries_battery(handle),
-                            0x3554 | 0x25A7 | 0x373B => query_compx_battery(handle),
-                            _ => None,
-                        };
-                        if let Some(pct) = battery {
-                            probed_vid_pid.insert((vid, pid));
-                            results.push(WirelessBattery {
-                                id: format!("battery.usb_{vid:04x}_{pid:04x}"),
-                                name: product,
-                                percent: pct.clamp(0.0, 100.0),
-                                source: "2.4 GHz Dongle".into(),
-                            });
+                        if let Some(caps) = get_hid_caps(handle) {
+                            let product = read_product_name(handle)
+                                .unwrap_or_else(|| format!("USB {vid:04X}:{pid:04X}"));
+                            let battery = match vid {
+                                0x3837 => query_mchose_battery(handle, pid, &caps),
+                                0x41E4 => query_compx_or_glw_battery(handle, &caps),
+                                0x1532 => query_razer_battery(handle),
+                                0x046D => query_logitech_hidpp_battery(handle, &caps),
+                                0x054C => query_sony_dualsense_battery(handle),
+                                0x1038 => query_steelseries_battery(handle, &caps),
+                                0x3554 | 0x25A7 | 0x373B => query_compx_or_glw_battery(handle, &caps),
+                                _ => None,
+                            };
+                            if let Some((pct, charging)) = battery {
+                                found_vid_pid.insert((vid, pid));
+                                results.push(WirelessBattery {
+                                    id: format!("battery.usb_{vid:04x}_{pid:04x}"),
+                                    name: product,
+                                    percent: pct.clamp(0.0, 100.0),
+                                    charging,
+                                    source: "2.4 GHz Dongle".into(),
+                                });
+                            }
                         }
                     }
                 }
@@ -515,14 +660,187 @@ ConvertTo-Json -InputObject $items -Compress
         (!text.is_empty()).then_some(text)
     }
 
+    /// MCHOSE (VID 0x3837):
+    /// - MCHOSE X9 headset (`3837:6045`): 64-byte `55 65 01` on `0xFF90:0001`
+    /// - Modern mice (`1014/1016/1018/102C/102D/4028/1015`): Report `0x4D` on `FF01:0001` / `FF80:0001`
+    /// - Wireless headsets (`6011/6013`): Report `0x55` MC protocol on `FF07:*`
+    /// - Wireless keyboards (`3033`): GLW `0x55 0x05` frame
+    unsafe fn query_mchose_battery(
+        handle: *mut c_void,
+        pid: u16,
+        caps: &HidpCaps,
+    ) -> Option<(f32, bool)> {
+        let out_len = caps.output_report_byte_length as usize;
+        let in_len = caps.input_report_byte_length as usize;
+        if out_len < 16 || in_len < 16 {
+            return None;
+        }
+
+        // 0) MCHOSE X9 Headset (3837:6045 on usage_page 0xFF90, 64-byte report 0x55)
+        if pid == 0x6045 && caps.usage_page == 0xFF90 && out_len == 64 && in_len == 64 {
+            HidD_FlushQueue(handle);
+            let mut req = vec![0u8; 64];
+            req[0] = 0x55;
+            req[1] = 0x65;
+            req[2] = 0x01;
+            if hid_write_timeout(handle, &req, 250) {
+                let mut resp = vec![0u8; 64];
+                for _ in 0..4 {
+                    let n = hid_read_timeout(handle, &mut resp, 350);
+                    if n == 64 && resp != req && resp[0] == 0x55 && resp[1] == 0x65 {
+                        let pct = resp[2];
+                        let charging = resp[3] == 3;
+                        if (1..=100).contains(&pct) {
+                            return Some((pct as f32, charging));
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+            }
+            return None;
+        }
+
+        // 1) Modern MCHOSE Mouse/Keyboard protocol (Report 0x4D, cmd 0x0900) on vendor pages
+        if caps.usage_page >= 0xFF00 {
+            HidD_FlushQueue(handle);
+            let mut req = vec![0u8; out_len];
+            req[0] = 0x4D;
+            req[1] = 0x01;
+            req[2] = 0x01;
+            req[3] = 0x00;
+            req[4] = 0x00;
+            req[5] = 0x09;
+            req[6] = 0x00;
+            req[7] = 0x00;
+            req[8] = req[2] ^ req[3] ^ req[4] ^ req[5] ^ req[6] ^ req[7];
+            if hid_write_timeout(handle, &req, 200) {
+                let mut resp = vec![0u8; in_len];
+                for _ in 0..4 {
+                    let n = hid_read_timeout(handle, &mut resp, 220);
+                    if n >= 22 && resp[0] == 0x4D && resp[4] == 0x00 && resp[5] == 0x09 {
+                        let len = resp[3] as usize;
+                        if len >= 14 && 8 + len < n {
+                            let link = resp[8 + 10];
+                            let charging = resp[8 + 11] == 1;
+                            let pct = resp[8 + 12];
+                            if link != 0 && pct <= 100 {
+                                return Some((pct as f32, charging));
+                            }
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2) MCHOSE Headset MC protocol (Report 0x55, sub-cmd 0x0B)
+        if caps.usage_page >= 0xFF00 {
+            HidD_FlushQueue(handle);
+            let mut req = vec![0u8; out_len];
+            req[0] = 0x55;
+            req[1] = 0xAA;
+            req[2] = 0x01;
+            req[3] = 0x00;
+            req[4] = 0x01;
+            req[5] = 0x00;
+            req[6] = 0x01;
+            req[7] = 0x0B;
+            req[8] = 0x00;
+            if hid_write_timeout(handle, &req, 200) {
+                let mut resp = vec![0u8; in_len];
+                for _ in 0..4 {
+                    let n = hid_read_timeout(handle, &mut resp, 250);
+                    if n >= 10
+                        && resp[0] == 0x55
+                        && resp[1] == 0xAA
+                        && resp[2] == 0x01
+                        && resp[5] == 0x00
+                        && ((resp[6] == 0x01 && resp[7] == 0x0B)
+                            || (resp[6] == 0x04 && resp[7] == 0x22))
+                    {
+                        let body_ok = resp[8];
+                        let charging = (resp[9] & 0x80) != 0;
+                        let pct = resp[9] & 0x7F;
+                        if body_ok != 0 && pct <= 100 {
+                            return Some((pct as f32, charging));
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 3) Fallback: GLW keyboard protocol (0x55 0x05)
+        query_compx_or_glw_battery(handle, caps)
+    }
+
+    /// Compx / GLW wireless keyboards & mice (VID 0x41E4, 0x3554, 0x25A7, 0x373B, 0x3837:3033).
+    unsafe fn query_compx_or_glw_battery(
+        handle: *mut c_void,
+        caps: &HidpCaps,
+    ) -> Option<(f32, bool)> {
+        let out_len = caps.output_report_byte_length as usize;
+        let in_len = caps.input_report_byte_length as usize;
+        let feat_len = caps.feature_report_byte_length as usize;
+
+        if out_len == 65 && in_len == 65 {
+            HidD_FlushQueue(handle);
+            let mut req = vec![0u8; 65];
+            req[0] = 0x00;
+            req[1] = 0x55;
+            req[2] = 0x05;
+            req[3] = 0x00;
+            req[4] = 56;
+            req[5] = 56;
+            if hid_write_timeout(handle, &req, 200) {
+                let mut resp = vec![0u8; 65];
+                for _ in 0..3 {
+                    let n = hid_read_timeout(handle, &mut resp, 220);
+                    if n >= 42 && resp[1] == 0xAA && resp[2] == 0x05 {
+                        let charging = (resp[9 + 32] & 0x80) != 0;
+                        let pct = resp[9 + 32] & 0x7F;
+                        if pct <= 100 {
+                            return Some((pct as f32, charging));
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if feat_len >= 17 {
+            let mut req = vec![0u8; feat_len];
+            req[0] = 0x08;
+            req[1] = 0x04;
+            req[16] = 0x49;
+            if HidD_SetFeature(handle, req.as_ptr(), req.len() as u32) != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let mut resp = vec![0u8; feat_len];
+                resp[0] = 0x08;
+                if HidD_GetFeature(handle, resp.as_mut_ptr(), resp.len() as u32) != 0 {
+                    let pct = resp[6];
+                    let charging = resp[7] != 0;
+                    if (1..=100).contains(&pct) {
+                        return Some((pct as f32, charging));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Razer HyperSpeed 2.4 GHz dongle: 91-byte feature report (Report ID 0x00 + 90 bytes).
-    unsafe fn query_razer_battery(handle: *mut c_void) -> Option<f32> {
+    unsafe fn query_razer_battery(handle: *mut c_void) -> Option<(f32, bool)> {
         let mut req = [0u8; 91];
-        req[0] = 0x00; // Report ID
-        req[2] = 0x1F; // Transaction ID (wireless)
-        req[6] = 0x02; // Data size
-        req[7] = 0x07; // Command class: Power
-        req[8] = 0x80; // Command ID: Get Battery Level
+        req[0] = 0x00;
+        req[2] = 0x1F;
+        req[6] = 0x02;
+        req[7] = 0x07;
+        req[8] = 0x80;
         let mut crc = 0u8;
         for &b in &req[3..89] {
             crc ^= b;
@@ -538,112 +856,100 @@ ConvertTo-Json -InputObject $items -Compress
         if HidD_GetFeature(handle, resp.as_mut_ptr(), resp.len() as u32) == 0 {
             return None;
         }
-        // Status byte 0x02 = successful; battery raw value 0..255 in resp[10]
         if resp[1] == 0x02 {
-            let raw = resp[10] as f32;
-            let pct = (raw / 255.0 * 100.0).round();
+            let pct = (resp[10] as f32 / 255.0 * 100.0).round();
             if (0.0..=100.0).contains(&pct) {
-                return Some(pct);
+                return Some((pct, resp[9] != 0));
             }
         }
         None
     }
 
-    /// Logitech Lightspeed / Bolt / Unifying HID++ 2.0 quick battery feature probe.
-    unsafe fn query_logitech_hidpp_battery(handle: *mut c_void) -> Option<f32> {
-        // Probe UnifiedBattery (0x1004) and BatteryStatus (0x1000) on device index 1 (first paired device).
+    /// Logitech Lightspeed / Bolt / Unifying HID++ 2.0 via OVERLAPPED WriteFile/ReadFile.
+    unsafe fn query_logitech_hidpp_battery(
+        handle: *mut c_void,
+        caps: &HidpCaps,
+    ) -> Option<(f32, bool)> {
+        if caps.usage_page != 0xFF00 {
+            return None;
+        }
+        let out_len = (caps.output_report_byte_length as usize).max(7);
+        let in_len = (caps.input_report_byte_length as usize).max(7);
+        let report_id = if out_len >= 20 { 0x11u8 } else { 0x10u8 };
+
         for &(feat_hi, feat_lo) in &[(0x10u8, 0x04u8), (0x10u8, 0x00u8)] {
-            let mut root_req = [0u8; 7];
-            root_req[0] = 0x10; // Short HID++ report
-            root_req[1] = 0x01; // Device index 1
-            root_req[2] = 0x00; // IRoot feature index 0
-            root_req[3] = 0x01; // getFeature(featureId) | swId=1
+            HidD_FlushQueue(handle);
+            let mut root_req = vec![0u8; out_len];
+            root_req[0] = report_id;
+            root_req[1] = 0x01;
+            root_req[2] = 0x00;
+            root_req[3] = 0x01;
             root_req[4] = feat_hi;
             root_req[5] = feat_lo;
-            if HidD_SetOutputReport(handle, root_req.as_ptr(), root_req.len() as u32) == 0 {
+            if !hid_write_timeout(handle, &root_req, 180) {
                 continue;
             }
-            let mut root_resp = [0u8; 7];
-            root_resp[0] = 0x10;
-            if HidD_GetInputReport(handle, root_resp.as_mut_ptr(), root_resp.len() as u32) == 0 {
+            let mut root_resp = vec![0u8; in_len];
+            let n = hid_read_timeout(handle, &mut root_resp, 220);
+            if n < 7 || root_resp[4] == 0 || root_resp[4] == 0xFF {
                 continue;
             }
             let feat_idx = root_resp[4];
-            if feat_idx == 0 || feat_idx == 0xFF {
-                continue;
-            }
 
-            let mut bat_req = [0u8; 7];
-            bat_req[0] = 0x10;
+            let mut bat_req = vec![0u8; out_len];
+            bat_req[0] = report_id;
             bat_req[1] = 0x01;
             bat_req[2] = feat_idx;
             bat_req[3] = if feat_lo == 0x04 { 0x11 } else { 0x01 };
-            if HidD_SetOutputReport(handle, bat_req.as_ptr(), bat_req.len() as u32) == 0 {
+            if !hid_write_timeout(handle, &bat_req, 180) {
                 continue;
             }
-            let mut bat_resp = [0u8; 7];
-            bat_resp[0] = 0x10;
-            if HidD_GetInputReport(handle, bat_resp.as_mut_ptr(), bat_resp.len() as u32) != 0 {
-                let pct = bat_resp[4];
-                if (1..=100).contains(&pct) {
-                    return Some(pct as f32);
-                }
+            let mut bat_resp = vec![0u8; in_len];
+            let n2 = hid_read_timeout(handle, &mut bat_resp, 220);
+            if n2 >= 7 && (1..=100).contains(&bat_resp[4]) {
+                let charging = matches!(bat_resp[6], 1 | 2);
+                return Some((bat_resp[4] as f32, charging));
             }
         }
         None
     }
 
     /// Sony DualSense / DualShock 4 USB/Wireless battery nibble.
-    unsafe fn query_sony_dualsense_battery(handle: *mut c_void) -> Option<f32> {
+    unsafe fn query_sony_dualsense_battery(handle: *mut c_void) -> Option<(f32, bool)> {
         let mut resp = [0u8; 64];
         resp[0] = 0x01;
         if HidD_GetInputReport(handle, resp.as_mut_ptr(), resp.len() as u32) == 0 {
             return None;
         }
-        // DualSense USB report byte 53 low nibble (0..10 -> 0..100%)
         let level = resp[53] & 0x0F;
+        let charging = ((resp[53] >> 4) & 0x0F) == 1;
         if level <= 10 {
-            return Some(((level as f32 + 0.5) * 10.0).min(100.0));
+            return Some((((level as f32 + 0.5) * 10.0).min(100.0), charging));
         }
         None
     }
 
-    /// SteelSeries 2.4 GHz wireless headsets/mice battery feature report.
-    unsafe fn query_steelseries_battery(handle: *mut c_void) -> Option<f32> {
-        let mut req = [0u8; 65];
-        req[0] = 0x00;
-        req[1] = 0x92; // Get battery command (Aerox / Prime / Rival wireless)
-        if HidD_SetOutputReport(handle, req.as_ptr(), req.len() as u32) == 0 {
+    /// SteelSeries 2.4 GHz wireless headsets/mice.
+    unsafe fn query_steelseries_battery(
+        handle: *mut c_void,
+        caps: &HidpCaps,
+    ) -> Option<(f32, bool)> {
+        let out_len = caps.output_report_byte_length as usize;
+        let in_len = caps.input_report_byte_length as usize;
+        if out_len < 4 || in_len < 4 {
             return None;
         }
-        let mut resp = [0u8; 65];
-        resp[0] = 0x00;
-        if HidD_GetInputReport(handle, resp.as_mut_ptr(), resp.len() as u32) != 0 {
-            let pct = resp[2];
-            if (1..=100).contains(&pct) {
-                return Some(pct as f32);
-            }
-        }
-        None
-    }
-
-    /// Compx / CX52850 / Nordic 2.4 GHz wireless mice (Attack Shark, VGN/ATK, Ajazz, Darmoshark).
-    unsafe fn query_compx_battery(handle: *mut c_void) -> Option<f32> {
-        let mut req = [0u8; 17];
-        req[0] = 0x08; // Compx feature report ID
-        req[1] = 0x04; // Query battery command
-        req[16] = 0x49; // Checksum
-        if HidD_SetFeature(handle, req.as_ptr(), req.len() as u32) == 0 {
+        HidD_FlushQueue(handle);
+        let mut req = vec![0u8; out_len];
+        req[1] = 0x92;
+        if !hid_write_timeout(handle, &req, 180) {
             return None;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let mut resp = [0u8; 17];
-        resp[0] = 0x08;
-        if HidD_GetFeature(handle, resp.as_mut_ptr(), resp.len() as u32) != 0 {
-            let pct = resp[6];
-            if (1..=100).contains(&pct) {
-                return Some(pct as f32);
-            }
+        let mut resp = vec![0u8; in_len];
+        let n = hid_read_timeout(handle, &mut resp, 220);
+        if n >= 3 && (1..=100).contains(&resp[2]) {
+            let charging = n >= 4 && resp[3] != 0;
+            return Some((resp[2] as f32, charging));
         }
         None
     }
@@ -657,5 +963,12 @@ mod tests {
     fn slugifies_device_names_cleanly() {
         assert_eq!(slugify("Logitech G PRO X Superlight"), "logitech_g_pro_x_superlight");
         assert_eq!(slugify("   "), "device");
+    }
+
+    #[test]
+    #[ignore = "live hardware probe on connected wireless dongles"]
+    fn probe_connected_wireless_batteries() {
+        let list = scan_all_wireless_batteries();
+        println!("FOUND WIRELESS BATTERIES ({}): {:#?}", list.len(), list);
     }
 }

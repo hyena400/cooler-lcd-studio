@@ -106,6 +106,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       kind: 'bar_gauge';
       id: string;
       sensor_id: string;
+      label?: string;
       x: number;
       y: number;
       width: number;

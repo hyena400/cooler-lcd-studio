@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { useLocale } from "../lib/i18n";
 import { reshapeSensorWidget, ringFontSize } from '../lib/layerBounds';
-import { downloadGifBackground, searchGifs } from '../lib/ipc';
+import { downloadGifBackground, refreshWirelessBatteries, searchGifs } from '../lib/ipc';
 import {
   AlertTriangle,
   Image as ImageIcon,
   Maximize2,
+  RefreshCw,
   RotateCcw,
   Search,
+  X,
 } from 'lucide-react';
 import {
   BACKGROUND_LAYER_ID,
@@ -109,6 +111,8 @@ export function Inspector({
   const [gifQuery, setGifQuery] = useState('');
   const [gifResults, setGifResults] = useState<GifResult[]>([]);
   const [gifBusy, setGifBusy] = useState(false);
+  const [gifError, setGifError] = useState<string | null>(null);
+  const [scanningBatteries, setScanningBatteries] = useState(false);
 
   const isBgSelected = selectedLayerId === BACKGROUND_LAYER_ID;
   const isMediaBackground = theme.background.kind !== 'solid';
@@ -120,8 +124,14 @@ export function Inspector({
   };
   const currentFit = bgTransform.fit ?? 'contain';
 
+  const isBatteryWidget =
+    selectedLayer != null &&
+    'sensor_id' in selectedLayer &&
+    selectedLayer.sensor_id.startsWith('battery.');
+
   const isRegularSensor =
     selectedLayer != null &&
+    !isBatteryWidget &&
     (selectedLayer.kind === 'ring_gauge' ||
       selectedLayer.kind === 'bar_gauge' ||
       selectedLayer.kind === 'sparkline' ||
@@ -164,8 +174,15 @@ export function Inspector({
     const q = gifQuery.trim();
     if (!q || gifBusy) return;
     setGifBusy(true);
+    setGifError(null);
     try {
-      setGifResults(await searchGifs(q));
+      const items = await searchGifs(q);
+      setGifResults(items);
+      if (items.length === 0) {
+        setGifError(t("Ничего не найдено. Попробуйте другой запрос на английском."));
+      }
+    } catch (err) {
+      setGifError(String(err));
     } finally {
       setGifBusy(false);
     }
@@ -173,6 +190,7 @@ export function Inspector({
 
   const handlePickGif = async (gifUrl: string) => {
     setGifBusy(true);
+    setGifError(null);
     try {
       const localPath = await downloadGifBackground(gifUrl);
       if (localPath) {
@@ -181,6 +199,8 @@ export function Inspector({
           background_transform: { offset_x: 0, offset_y: 0, scale: 1, fit: 'cover' },
         });
       }
+    } catch (err) {
+      setGifError(String(err));
     } finally {
       setGifBusy(false);
     }
@@ -230,8 +250,35 @@ export function Inspector({
   };
 
   const nonAiSensors = sensors.readings.filter(
-    (r) => r.category !== 'ai' && r.id !== CLOCK_SENSOR_ID,
+    (r) =>
+      r.category !== 'ai' &&
+      r.id !== CLOCK_SENSOR_ID &&
+      !r.id.startsWith('battery.'),
   );
+  const batterySensors = sensors.readings.filter((r) => r.id.startsWith('battery.'));
+
+  const handleScanBatteries = async () => {
+    if (scanningBatteries) return;
+    setScanningBatteries(true);
+    try {
+      const found = await refreshWirelessBatteries();
+      if (
+        found.length > 0 &&
+        selectedLayer &&
+        'sensor_id' in selectedLayer &&
+        selectedLayer.sensor_id.startsWith('battery.') &&
+        !found.some((b) => b.id === selectedLayer.sensor_id)
+      ) {
+        onUpdateLayer({
+          ...selectedLayer,
+          sensor_id: found[0].id,
+          ...('label' in selectedLayer ? { label: found[0].name } : {}),
+        } as Layer);
+      }
+    } finally {
+      setScanningBatteries(false);
+    }
+  };
 
   return (
     <aside key={selectedLayerId} className="panel panel-right">
@@ -305,6 +352,11 @@ export function Inspector({
                     <Search size={13} />
                   </button>
                 </div>
+                {gifError && (
+                  <p className="quota-note" style={{ color: 'var(--danger)', marginTop: 4 }}>
+                    {gifError}
+                  </p>
+                )}
                 {gifResults.length > 0 && (
                   <div
                     style={{
@@ -684,6 +736,100 @@ export function Inspector({
                   </>
                 )}
 
+                {isBatteryWidget && 'sensor_id' in selectedLayer && (
+                  <section className="card">
+                    <div className="card-header">
+                      <h3 className="card-title">{t("Беспроводное устройство")}</h3>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={scanningBatteries}
+                        onClick={() => void handleScanBatteries()}
+                      >
+                        <RefreshCw size={12} />
+                        {scanningBatteries ? t("Поиск…") : t("Найти")}
+                      </button>
+                    </div>
+
+                    {batterySensors.length > 0 ? (
+                      <div className="field">
+                        <div className="field-label">
+                          <span>{t("Какое устройство показывать")}</span>
+                        </div>
+                        <select
+                          className="select"
+                          value={selectedLayer.sensor_id}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            const reading = batterySensors.find((r) => r.id === nextId);
+                            onUpdateLayer({
+                              ...selectedLayer,
+                              sensor_id: nextId,
+                              ...('label' in selectedLayer && reading
+                                ? { label: reading.name.replace(/^🔋\s*/, '') }
+                                : {}),
+                            } as Layer);
+                          }}
+                        >
+                          {batterySensors.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} ({r.display_text ?? `${r.value.toFixed(0)}%`})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p className="quota-note" style={{ margin: 0 }}>
+                        {t("Устройства пока не найдены. Нажмите «Найти» — поддерживаются Bluetooth, XInput-геймпады и 2.4 ГГц донглы (MCHOSE, Logitech, Razer, SteelSeries, Sony, Compx).")}
+                      </p>
+                    )}
+
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          className="input"
+                          value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
+                          placeholder={t("Пусто — без подписи")}
+                          onChange={(e) =>
+                            onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
+                          }
+                        />
+                        {'label' in selectedLayer && selectedLayer.label && (
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title={t("Убрать текст")}
+                            onClick={() =>
+                              onUpdateLayer({ ...selectedLayer, label: '' } as Layer)
+                            }
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {selectedLayer.kind === 'ring_gauge' && (
+                      <div className="toggle-row">
+                        <span>{t("Показывать проценты внутри")}</span>
+                        <Toggle
+                          checked={selectedLayer.show_percent !== false}
+                          onChange={(checked) =>
+                            onUpdateLayer({ ...selectedLayer, show_percent: checked })
+                          }
+                        />
+                      </div>
+                    )}
+
+                    <p className="quota-note" style={{ margin: 0 }}>
+                      {t("Заряд обновляется автоматически раз в 10 минут, чтобы не сажать батарею.")}
+                    </p>
+                  </section>
+                )}
+
                 {isRegularSensor && 'sensor_id' in selectedLayer && (
                   <section className="card">
                     <div className="card-header">
@@ -717,21 +863,33 @@ export function Inspector({
                       </select>
                     </div>
 
-                    {'label' in selectedLayer && (
-                      <div className="field">
-                        <div className="field-label">
-                          <span>{t("Название (подпись)")}</span>
-                        </div>
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
                         <input
                           className="input"
-                          value={selectedLayer.label ?? ''}
-                          placeholder={t("Например: CPU или Температура")}
+                          value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
+                          placeholder={t("Пусто — без подписи")}
                           onChange={(e) =>
                             onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
                           }
                         />
+                        {'label' in selectedLayer && selectedLayer.label && (
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title={t("Убрать текст")}
+                            onClick={() =>
+                              onUpdateLayer({ ...selectedLayer, label: '' } as Layer)
+                            }
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
                       </div>
-                    )}
+                    </div>
 
                     {selectedLayer.sensor_id === 'weather.temp' && (
                       <div className="field">
@@ -924,7 +1082,7 @@ export function Inspector({
             {tab === 'style' && (
               <>
                 {/* Sensor Style Switcher: Цифры / Круг / Подкова / Полукруг / Полоска / График */}
-                {isRegularSensor && 'sensor_id' in selectedLayer && (
+                {(isRegularSensor || isBatteryWidget) && 'sensor_id' in selectedLayer && (
                   <section className="card">
                     <div className="card-header">
                       <h3 className="card-title">{t("Как выглядит датчик")}</h3>

@@ -26,9 +26,10 @@ use tauri_plugin_autostart::MacosLauncher;
 
 use crate::commands::{
     apply_theme, check_for_updates, delete_theme, download_gif_background, export_theme,
-    get_bootstrap_state, get_diagnostics, import_theme_json, import_trcc_theme, install_update,
-    preview_layers, relaunch_as_admin, search_gifs, set_paused, set_screen_off, step_frame,
-    stop_trcc, update_settings, AppState,
+    get_bootstrap_state, get_diagnostics, import_background_media, import_theme_json,
+    import_trcc_theme, install_update, preview_layers, refresh_wireless_batteries,
+    relaunch_as_admin, search_gifs, set_paused, set_screen_off, step_frame, stop_trcc,
+    update_settings, AppState,
 };
 use crate::engine::{spawn_engine, EngineSharedState};
 use crate::theme::{Theme, ThemeStore};
@@ -170,11 +171,13 @@ pub fn run() {
             relaunch_as_admin,
             update_settings,
             import_trcc_theme,
+            import_background_media,
             export_theme,
             import_theme_json,
             search_gifs,
             download_gif_background,
             get_diagnostics,
+            refresh_wireless_batteries,
             stop_trcc,
             check_for_updates,
             install_update,

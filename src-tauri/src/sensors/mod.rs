@@ -87,6 +87,8 @@ pub struct SensorSnapshot {
     #[serde(default)]
     pub audio_bands: [f32; 16],
     #[serde(default)]
+    pub weather_code: Option<i32>,
+    #[serde(default)]
     pub history: HashMap<String, Vec<f32>>,
     pub quota_from_file: bool,
     pub quota_error: Option<String>,
@@ -429,7 +431,9 @@ impl SensorCollector {
         }
 
         // Weather (Open-Meteo, 15-min cache, always listed so users can pick it immediately)
-        if let Some(w) = self.weather.sample(&demand.weather_city) {
+        let weather_reading = self.weather.sample(&demand.weather_city);
+        let weather_code = weather_reading.as_ref().map(|w| w.code);
+        if let Some(w) = weather_reading {
             readings.push(SensorReading {
                 id: "weather.temp".into(),
                 name: "Погода".into(),
@@ -453,7 +457,7 @@ impl SensorCollector {
             });
         }
 
-        // Wireless peripheral batteries (Bluetooth, XInput, 2.4 GHz dongles — polled every 10 min)
+        // Wireless peripheral batteries (Bluetooth, XInput, 2.4 GHz dongles)
         for dev in self.batteries.sample(demand.need_battery) {
             readings.push(SensorReading {
                 id: dev.id,
@@ -461,7 +465,11 @@ impl SensorCollector {
                 category: SensorCategory::System,
                 value: dev.percent,
                 unit: "%".into(),
-                display_text: Some(format!("{:.0}%", dev.percent)),
+                display_text: Some(if dev.charging {
+                    format!("⚡ {:.0}%", dev.percent)
+                } else {
+                    format!("{:.0}%", dev.percent)
+                }),
             });
         }
 
@@ -507,6 +515,7 @@ impl SensorCollector {
             running_providers,
             music: None,
             audio_bands: [0.0; 16],
+            weather_code,
             history,
             quota_from_file: self.cached_external_quota.is_some(),
             quota_error: self.quota_error.clone(),

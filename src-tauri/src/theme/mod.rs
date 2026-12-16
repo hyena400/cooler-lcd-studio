@@ -233,6 +233,8 @@ pub enum Layer {
         #[serde(default)]
         rotation: f32,
         sensor_id: String,
+        #[serde(default)]
+        label: String,
         x: f32,
         y: f32,
         width: f32,
@@ -539,6 +541,7 @@ impl Theme {
                     locked: false,
                     rotation: 0.0,
                     sensor_id: "ram.load".into(),
+                    label: String::new(),
                     x: 120.0,
                     y: 410.0,
                     width: 400.0,

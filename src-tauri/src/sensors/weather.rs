@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub struct WeatherReading {
     pub temp_c: f32,
+    pub code: i32,
     pub summary: String,
 }
 
@@ -125,25 +126,11 @@ $out | ConvertTo-Json -Compress
     let raw = String::from_utf8_lossy(&output.stdout);
     let val: serde_json::Value = serde_json::from_str(raw.trim().trim_start_matches('\u{feff}')).ok()?;
     let temp = val.get("temp")?.as_f64()? as f32;
-    let code = val.get("code")?.as_i64().unwrap_or(0);
-    let cond = match code {
-        0 => "Ясно",
-        1 | 2 => "Малооблачно",
-        3 => "Пасмурно",
-        45 | 48 => "Туман",
-        51..=67 => "Дождь",
-        71..=77 => "Снег",
-        80..=82 => "Ливень",
-        95..=99 => "Гроза",
-        _ => "",
-    };
-    let summary = if cond.is_empty() {
-        format!("{:.0}°C", temp)
-    } else {
-        format!("{:.0}°C · {cond}", temp)
-    };
+    let code = val.get("code")?.as_i64().unwrap_or(0) as i32;
+    let summary = format!("{:.0}°C", temp);
     Some(WeatherReading {
         temp_c: temp,
+        code,
         summary,
     })
 }

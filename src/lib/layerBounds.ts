@@ -25,7 +25,7 @@ export function ringFontSize(layer: Extract<Layer, { kind: 'ring_gauge' }>) {
   return Math.min(Math.max(8, layer.font_size ?? inner * 0.72), Math.max(8, Math.min(72, inner * 0.95)));
 }
 
-export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, sensorName: string): SensorLayer {
+export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, _sensorName: string): SensorLayer {
   if (shape === 'value' && layer.kind === 'sensor_value') return layer;
   if (shape === 'bar' && layer.kind === 'bar_gauge') return layer;
   if (shape === 'sparkline' && layer.kind === 'sparkline') return layer;
@@ -44,11 +44,12 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, sens
     : layer.kind === 'ring_gauge' ? ringFontSize(layer)
     : layer.kind === 'sparkline' ? Math.max(24, layer.font_size * 2) : 32;
 
+  const preservedLabel = 'label' in layer ? (layer.label ?? '') : '';
+
   if (shape === 'sparkline') {
     const width = layer.kind === 'bar_gauge' ? Math.max(120, layer.width)
       : layer.kind === 'ring_gauge' ? Math.max(140, layer.radius * 2.2) : 200;
     const height = layer.kind === 'ring_gauge' ? Math.max(70, layer.radius * 1.1) : 90;
-    const label = layer.kind === 'bar_gauge' ? sensorName : layer.label ?? sensorName;
     return {
       ...common,
       kind: 'sparkline',
@@ -56,7 +57,7 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, sens
       y: y - height / 2,
       width,
       height,
-      label,
+      label: preservedLabel,
       fill_opacity: 28,
       show_value: true,
       font_size: 16,
@@ -69,11 +70,11 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, sens
     const width = layer.kind === 'ring_gauge' ? layer.radius * 2
       : layer.kind === 'sparkline' ? layer.width : Math.max(100, fontSize * 3);
     const height = layer.kind === 'ring_gauge' ? layer.thickness : 14;
-    return { ...common, kind: 'bar_gauge', x: x - width / 2, y: y - height / 2,
+    return { ...common, kind: 'bar_gauge', label: preservedLabel, x: x - width / 2, y: y - height / 2,
       width, height, min_value, max_value, track_color };
   }
 
-  const label = layer.kind === 'bar_gauge' ? sensorName : layer.label ?? sensorName;
+  const label = preservedLabel;
   const font_family = layer.kind === 'bar_gauge' ? undefined : layer.font_family;
   const font_weight = layer.kind === 'bar_gauge' ? undefined : layer.font_weight ?? undefined;
   if (shape === 'value') {

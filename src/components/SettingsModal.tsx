@@ -126,17 +126,6 @@ export function SettingsModal({
         </label>
 
         <label className="checkbox-row">
-          <span>{t("Сворачивать в трей при закрытии (выгружает WebView2)")}</span>
-          <input
-            type="checkbox"
-            checked={settings.minimize_to_tray}
-            onChange={(e) =>
-              onSave({ ...settings, minimize_to_tray: e.target.checked })
-            }
-          />
-        </label>
-
-        <label className="checkbox-row">
           <span>{t("Снижать до 1 FPS в полноэкранных играх")}</span>
           <input
             type="checkbox"

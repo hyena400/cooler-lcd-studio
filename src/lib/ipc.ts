@@ -13,6 +13,7 @@ import type {
   SensorSnapshot,
   Theme,
   UpdateInfo,
+  WirelessBattery,
 } from '../types';
 
 export function isTauriRuntime(): boolean {
@@ -322,6 +323,11 @@ export async function stopTrcc(): Promise<number> {
   return invoke<number>('stop_trcc');
 }
 
+export async function refreshWirelessBatteries(): Promise<WirelessBattery[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<WirelessBattery[]>('refresh_wireless_batteries');
+}
+
 export async function exportThemeFile(themeId: string, themeName: string): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   const dest = await save({
@@ -351,4 +357,9 @@ export async function searchGifs(query: string): Promise<GifResult[]> {
 export async function downloadGifBackground(url: string): Promise<string> {
   if (!isTauriRuntime()) return '';
   return invoke<string>('download_gif_background', { url });
+}
+
+export async function importBackgroundMedia(path: string): Promise<string> {
+  if (!isTauriRuntime()) return path;
+  return invoke<string>('import_background_media', { path });
 }

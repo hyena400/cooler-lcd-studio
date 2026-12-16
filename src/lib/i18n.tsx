@@ -258,6 +258,14 @@ const translations: Record<string, [string, string]> = {
   "Не найдены": ["None detected","未检测到"],
   "Погода": ["Weather","天气"],
   "Обновляется автоматически каждые 15 минут (Open-Meteo).": ["Updates automatically every 15 minutes (Open-Meteo).","每 15 分钟自动更新（Open-Meteo）。"],
+  "Свой текст / подпись (можно оставить пустым)": ["Custom label (leave empty to hide)","自定义标签（留空则隐藏）"],
+  "Пусто — без подписи": ["Empty — no label","留空 — 无标签"],
+  "Убрать текст": ["Clear text","清除文本"],
+  "Беспроводное устройство": ["Wireless device","无线设备"],
+  "Поиск…": ["Scanning…","搜索中…"],
+  "Найти": ["Scan","搜索"],
+  "Какое устройство показывать": ["Device to display","显示设备"],
+  "Заряд обновляется автоматически раз в 10 минут, чтобы не сажать батарею.": ["Battery refreshes automatically every 10 minutes to save power.","电量每 10 分钟自动刷新一次以节省电量。"],
 };
 
 const LANGUAGE_KEY = 'thermalright.interface-language';

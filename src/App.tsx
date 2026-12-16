@@ -14,6 +14,7 @@ import {
   exportThemeFile,
   previewLayers,
   getBootstrapState,
+  importBackgroundMedia,
   importThemeFile,
   installUpdate,
   isTauriRuntime,
@@ -255,7 +256,7 @@ export function App() {
           kind: 'sensor_value',
           id,
           sensor_id: 'weather.temp',
-          label: 'Погода',
+          label: '',
           x: cx,
           y: cy,
           font_size: 32,
@@ -466,8 +467,9 @@ export function App() {
   };
 
   const handlePickBackground = async () => {
-    const path = await pickMediaFile();
-    if (!path) return;
+    const picked = await pickMediaFile();
+    if (!picked) return;
+    const path = await importBackgroundMedia(picked);
     const isZt = path.toLowerCase().endsWith('.zt');
     patchTheme({
       background: isZt ? { kind: 'trcc_zt', path } : { kind: 'media', path },

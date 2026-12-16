@@ -458,7 +458,7 @@ pub fn spawn_engine(
                 && !fullscreen_throttled
                 && (has_visualizer
                     || theme.layers.iter().any(|layer| {
-                        matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID)
+                        matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
                             || matches!(layer, Layer::AnalogClock { .. })
                     }));
             let should_advance = playing && !bg_reloaded && tick_start >= next_frame;

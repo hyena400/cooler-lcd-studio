@@ -25,13 +25,13 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 use crate::commands::{
-    apply_theme, check_for_updates, delete_theme, get_bootstrap_state, import_trcc_theme,
-    install_update, preview_layers, relaunch_as_admin, set_paused, set_screen_off, step_frame,
-    update_settings, AppState,
+    apply_theme, check_for_updates, delete_theme, get_bootstrap_state, get_diagnostics,
+    import_trcc_theme, install_update, preview_layers, relaunch_as_admin, set_paused,
+    set_screen_off, step_frame, stop_trcc, update_settings, AppState,
 };
 use crate::engine::{spawn_engine, EngineSharedState};
 use crate::theme::{Theme, ThemeStore};
-use crate::tray::setup_tray;
+use crate::tray::{setup_tray, TrayUpdateState};
 
 #[cfg(all(not(debug_assertions), dev))]
 compile_error!("Release build cannot use devUrl (localhost:5173); enable custom-protocol feature.");
@@ -86,6 +86,7 @@ pub fn run() {
                 .unwrap_or_else(|| themes[0].clone());
 
             settings.active_theme_id = active_theme.id.clone();
+            let auto_check_updates = settings.auto_check_updates;
             let engine_shared =
                 Arc::new(Mutex::new(EngineSharedState::new(active_theme, settings)));
 
@@ -93,6 +94,7 @@ pub fn run() {
                 *slot = Some(Arc::clone(&engine_shared));
             }
 
+            app.manage(TrayUpdateState::default());
             setup_tray(app.handle(), Arc::clone(&engine_shared), quit_for_setup)?;
             #[cfg(windows)]
             quota_sync::spawn(
@@ -105,6 +107,33 @@ pub fn run() {
                 engine: Arc::clone(&engine_shared),
                 explicit_quit: Arc::clone(&explicit_quit),
             });
+
+            if auto_check_updates {
+                let app_for_update = app.handle().clone();
+                let stopping_for_update = Arc::clone(&stopping_for_setup);
+                let _ = std::thread::Builder::new()
+                    .name("startup-update-check".into())
+                    .spawn(move || {
+                        for _ in 0..12 {
+                            if stopping_for_update.load(Ordering::Acquire) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                        if stopping_for_update.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match crate::updater::check_for_updates() {
+                            Ok(info) if info.update_available && info.download_url.is_some() => {
+                                crate::tray::notify_update_available(&app_for_update, info);
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                tracing::debug!("Startup GitHub update check failed: {err}");
+                            }
+                        }
+                    });
+            }
 
             #[cfg(windows)]
             session::watch(app.handle().clone(), Arc::clone(&stopping_for_setup));
@@ -140,6 +169,8 @@ pub fn run() {
             relaunch_as_admin,
             update_settings,
             import_trcc_theme,
+            get_diagnostics,
+            stop_trcc,
             check_for_updates,
             install_update,
         ])

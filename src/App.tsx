@@ -18,6 +18,7 @@ import {
   importTrccTheme,
   listenPreview,
   listenSensors,
+  listenUpdateAvailable,
   pickMediaFile,
   pickTrccFile,
   setPaused,
@@ -75,7 +76,6 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const startupUpdateChecked = useRef(false);
 
   const [error, setError] = useState<string | null>(null);
   const savedTheme = useRef<Theme | null>(null);
@@ -128,6 +128,17 @@ export function App() {
     subscribe(listenSensors((snap) => {
       if (!disposed) setSensors(snap);
     }));
+    subscribe(listenUpdateAvailable((info) => {
+      if (disposed) return;
+      setUpdateInfo(info);
+      if (info.update_available) {
+        setUpdateStatus(
+          info.download_url
+            ? `${t("Доступна новая версия:")} ${info.latest_version}`
+            : `${t("Найдена версия")} ${info.latest_version} (${t("опубликуйте .exe в GitHub Releases")})`,
+        );
+      }
+    }));
 
     return () => {
       disposed = true;
@@ -153,28 +164,6 @@ export function App() {
     if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
     previewFrame.current = null;
   }, []);
-
-  useEffect(() => {
-    if (!settings || startupUpdateChecked.current || settings.auto_check_updates === false || !isTauriRuntime()) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      startupUpdateChecked.current = true;
-      checkForUpdates()
-        .then((info) => {
-          setUpdateInfo(info);
-          if (info.update_available) {
-            setUpdateStatus(
-              info.download_url
-                ? `${t("Доступна новая версия:")} ${info.latest_version}`
-                : `${t("Найдена версия")} ${info.latest_version} (${t("опубликуйте .exe в GitHub Releases")})`,
-            );
-          }
-        })
-        .catch(() => {});
-    }, 3500);
-    return () => window.clearTimeout(timer);
-  }, [settings, t]);
 
   useEffect(() => {
     if (!draft || draggingLayer || themeToDelete || draft === savedTheme.current) return;
@@ -490,10 +479,7 @@ export function App() {
           themes={themes}
           activeThemeId={draft.id}
           onSelectLayer={setSelectedLayerId}
-          onAddLayer={handleAddLayer}
-          onAddSensor={handleAddSensor}
           onToggleLayerLock={layer => handleUpdateLayer({ ...layer, locked: !layer.locked })}
-          onAddAiQuotaLayer={handleAddAiQuotaLayer}
           onDeleteLayer={handleDeleteLayer}
           onSelectTheme={(t) => {
             setDraft(t);
@@ -518,6 +504,9 @@ export function App() {
           onUpdateBackgroundTransform={handleUpdateBackgroundTransform}
           onTogglePause={() => run(handleTogglePause)}
           onStepFrame={(value) => run(() => handleStepFrame(value))}
+          onAddSensor={handleAddSensor}
+          onAddLayer={handleAddLayer}
+          onAddAiQuotaLayer={handleAddAiQuotaLayer}
         />
 
         <Inspector

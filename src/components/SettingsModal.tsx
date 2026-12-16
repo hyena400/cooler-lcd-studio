@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import { useLocale, type Language } from "../lib/i18n";
-import { Download, RefreshCw, X } from 'lucide-react';
-import type { AppSettings, DisplayProfile, SensorSnapshot, UpdateInfo } from '../types';
+import { Copy, Download, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { getDiagnostics, stopTrcc } from '../lib/ipc';
+import type { AppSettings, DisplayProfile, HardwareDiagnostics, SensorSnapshot, UpdateInfo } from '../types';
 
 interface SettingsModalProps {
   settings: AppSettings;
@@ -32,9 +34,41 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { t, language, setLanguage } = useLocale();
+  const [diag, setDiag] = useState<HardwareDiagnostics | null>(null);
+  const [copiedDiag, setCopiedDiag] = useState(false);
+
+  const refreshDiag = () => {
+    void getDiagnostics().then(setDiag).catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshDiag();
+  }, []);
+
+  const handleCopyDiagnostics = () => {
+    if (!diag) return;
+    const report = [
+      `Cooler LCD Studio ${updateInfo?.current_version ?? appVersion}`,
+      `CPU: ${diag.cpu_vendor} (${diag.cpu_temp_source})`,
+      `GPU: ${diag.gpu_backend}${diag.gpu_name ? ` — ${diag.gpu_name}` : ''}`,
+      `USB Screens: ${diag.usb_screens.length ? diag.usb_screens.map(s => `${s.vid}:${s.pid} [${s.transport}] ${s.product}`).join(', ') : 'none'}`,
+      `TRCC running: ${diag.trcc_processes.length ? diag.trcc_processes.join(', ') : 'no'}`,
+      `Runtime: FFmpeg=${diag.has_ffmpeg ? 'ok' : 'no'}, Python=${diag.has_python ? 'ok' : 'no'}, PawnIO=${diag.has_pawnio ? 'ok' : 'no'}, Thermi=${diag.has_thermi ? 'ok' : 'no'}`,
+    ].join('\n');
+    void navigator.clipboard?.writeText(report).then(() => {
+      setCopiedDiag(true);
+      window.setTimeout(() => setCopiedDiag(false), 1800);
+    });
+  };
+
+  const handleStopTrcc = async () => {
+    await stopTrcc();
+    refreshDiag();
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: 480 }}>
+      <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: 500, maxHeight: '88vh', overflowY: 'auto' }}>
         <div
           style={{
             display: 'flex',
@@ -156,6 +190,58 @@ export function SettingsModal({
             <p className="quota-note" style={{ marginTop: 8 }}>
               {updateStatus}
             </p>
+          )}
+        </section>
+
+        <section>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 8 }}>
+            <h3 className="section-title">{t("Диагностика железа")}</h3>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn" onClick={refreshDiag} title={t("Обновить")}>
+                <RefreshCw size={12} />
+              </button>
+              <button className="btn" onClick={handleCopyDiagnostics} disabled={!diag}>
+                <Copy size={12} />
+                {copiedDiag ? t("Скопировано") : t("Копировать отчёт")}
+              </button>
+            </div>
+          </div>
+          {diag && (
+            <div className="card" style={{ gap: 6, fontSize: 12 }}>
+              <div className="field-label">
+                <span>CPU</span>
+                <span className="field-value">{diag.cpu_vendor} · {diag.cpu_temp_source}</span>
+              </div>
+              <div className="field-label">
+                <span>GPU</span>
+                <span className="field-value">{diag.gpu_backend}{diag.gpu_name ? ` · ${diag.gpu_name}` : ''}</span>
+              </div>
+              <div className="field-label">
+                <span>USB Thermalright</span>
+                <span className="field-value">
+                  {diag.usb_screens.length
+                    ? diag.usb_screens.map(s => `${s.vid}:${s.pid} (${s.transport})`).join(', ')
+                    : t("Не найден")}
+                </span>
+              </div>
+              <div className="field-label">
+                <span>{t("Компоненты")}</span>
+                <span className="field-value">
+                  FFmpeg {diag.has_ffmpeg ? '✓' : '—'} · PawnIO {diag.has_pawnio ? '✓' : '—'} · Thermi {diag.has_thermi ? '✓' : '—'}
+                </span>
+              </div>
+              {diag.trcc_processes.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4, color: 'var(--danger)' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <ShieldAlert size={13} />
+                    {t("Конфликт: запущен TRCC")} ({diag.trcc_processes.join(', ')})
+                  </span>
+                  <button className="btn btn-danger" onClick={() => void handleStopTrcc()}>
+                    {t("Закрыть TRCC")}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </section>
 

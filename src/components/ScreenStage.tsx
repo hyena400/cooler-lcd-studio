@@ -3,10 +3,16 @@ import { isTauriRuntime } from "../lib/ipc";
 import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
 import { useRef, useState } from 'react';
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Image as ImageIcon,
+  Music,
   Pause,
   Play,
+  Sparkles,
+  Type,
 } from 'lucide-react';
 import {
   BACKGROUND_LAYER_ID,
@@ -34,6 +40,9 @@ interface ScreenStageProps {
   onUpdateBackgroundTransform: (next: MediaTransform) => void;
   onTogglePause: () => void;
   onStepFrame: (delta: number) => void;
+  onAddSensor: () => void;
+  onAddLayer: (kind: 'text' | 'music' | 'clock') => void;
+  onAddAiQuotaLayer: (service: 'chatgpt' | 'antigravity' | 'claude') => void;
 }
 
 type DragSession =
@@ -137,6 +146,9 @@ export function ScreenStage({
   onUpdateBackgroundTransform,
   onTogglePause,
   onStepFrame,
+  onAddSensor,
+  onAddLayer,
+  onAddAiQuotaLayer,
 }: ScreenStageProps) {
   const { t } = useLocale();
   const theme = previewBase64 ? savedTheme : {
@@ -163,7 +175,7 @@ export function ScreenStage({
     scale: 1,
   };
 
-  const maxPreviewW = 540;
+  const maxPreviewW = 500;
   const aspect = status.width / Math.max(1, status.height);
   const viewW = aspect >= 1 ? maxPreviewW : Math.round(maxPreviewW * aspect);
   const viewH = Math.round(viewW / aspect);
@@ -607,6 +619,7 @@ export function ScreenStage({
 
   return (
     <main className="stage">
+      <div className="stage-center">
       <div className="screen-frame">
         <div
           ref={viewportRef}
@@ -811,6 +824,48 @@ export function ScreenStage({
           </button>
         </div>
       )}
+      </div>
+
+      <div className="widget-dock" role="toolbar" aria-label={t("Добавить виджет")}>
+        <button type="button" className="dock-btn" onClick={onAddSensor}>
+          <Activity size={13} />
+          + {t("Сенсор")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('text')}>
+          <Type size={13} />
+          + {t("Текст")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('music')}>
+          <Music size={13} />
+          + {t("Музыка")}
+        </button>
+        <button type="button" className="dock-btn" onClick={() => onAddLayer('clock')}>
+          <Clock size={13} />
+          + {t("Время")}
+        </button>
+        <span className="dock-divider" aria-hidden="true" />
+        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('chatgpt')}>
+          <Sparkles size={13} />
+          + ChatGPT
+        </button>
+        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('antigravity')}>
+          <Sparkles size={13} />
+          + Antigravity
+        </button>
+        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('claude')}>
+          <Sparkles size={13} />
+          + Claude
+        </button>
+        <span className="dock-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="dock-btn"
+          onClick={() => onSelectLayer(BACKGROUND_LAYER_ID)}
+        >
+          <ImageIcon size={13} />
+          {t("Фон")}
+        </button>
+      </div>
     </main>
   );
 }

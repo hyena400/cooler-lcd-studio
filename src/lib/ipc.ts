@@ -7,6 +7,7 @@ import type {
   Layer,
   AppSettings,
   BootstrapState,
+  HardwareDiagnostics,
   PreviewPayload,
   SensorSnapshot,
   Theme,
@@ -288,4 +289,34 @@ export async function listenSensors(
     return () => window.clearInterval(timer);
   }
   return listen<SensorSnapshot>('sensors-updated', (e) => cb(e.payload));
+}
+
+export async function listenUpdateAvailable(
+  cb: (info: UpdateInfo) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateInfo>('update-available', (e) => cb(e.payload));
+}
+
+export async function getDiagnostics(): Promise<HardwareDiagnostics> {
+  if (!isTauriRuntime()) {
+    return {
+      cpu_vendor: 'AMD / Intel (Demo)',
+      cpu_temp_source: 'Demo',
+      gpu_backend: 'NVIDIA NVML (Demo)',
+      gpu_name: 'Demo GPU',
+      usb_screens: [],
+      trcc_processes: [],
+      has_ffmpeg: true,
+      has_python: true,
+      has_pawnio: false,
+      has_thermi: false,
+    };
+  }
+  return invoke<HardwareDiagnostics>('get_diagnostics');
+}
+
+export async function stopTrcc(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>('stop_trcc');
 }

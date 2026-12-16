@@ -379,6 +379,186 @@ pub fn download_and_schedule_install(
     ))
 }
 
+/// Shows a native Windows tray notification banner (`Shell_NotifyIconW` / `NIF_INFO`).
+/// When `on_click` is provided and the user clicks the notification, `on_click` is invoked once.
+#[cfg(windows)]
+pub fn show_tray_notification<F>(title: &str, body: &str, is_error: bool, on_click: Option<F>)
+where
+    F: FnOnce() + Send + 'static,
+{
+    let title = title.to_string();
+    let body = body.to_string();
+    let _ = std::thread::Builder::new()
+        .name("tray-update-notify".into())
+        .spawn(move || {
+            show_tray_notification_blocking(&title, &body, is_error, on_click);
+        });
+}
+
+#[cfg(not(windows))]
+pub fn show_tray_notification<F>(_title: &str, _body: &str, _is_error: bool, _on_click: Option<F>)
+where
+    F: FnOnce() + Send + 'static,
+{
+}
+
+#[cfg(windows)]
+fn encode_utf16_fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut buf = [0u16; N];
+    for (dst, src) in buf.iter_mut().take(N.saturating_sub(1)).zip(text.encode_utf16()) {
+        *dst = src;
+    }
+    buf
+}
+
+#[cfg(windows)]
+fn show_tray_notification_blocking<F>(title: &str, body: &str, is_error: bool, on_click: Option<F>)
+where
+    F: FnOnce() + Send + 'static,
+{
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO,
+        NIM_ADD, NIM_DELETE, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK,
+        NOTIFYICONDATAW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetWindowLongPtrW, KillTimer, LoadIconW, PostQuitMessage, RegisterClassW, SetTimer,
+        SetWindowLongPtrW, TranslateMessage, UnregisterClassW, GWLP_USERDATA, IDI_APPLICATION,
+        MSG, WM_APP, WM_LBUTTONUP, WM_TIMER, WNDCLASSW,
+    };
+
+    const WM_TRAY_CALLBACK: u32 = WM_APP + 42;
+    const TIMER_AUTO_CLOSE: usize = 1;
+    static NEXT_CLASS_ID: AtomicU32 = AtomicU32::new(1);
+
+    struct NotifyContext {
+        on_click: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_TRAY_CALLBACK {
+            let code = (lparam as u32) & 0xFFFF;
+            if code == NIN_BALLOONUSERCLICK || code == WM_LBUTTONUP {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut NotifyContext;
+                if !ptr.is_null() {
+                    if let Some(cb) = (*ptr).on_click.take() {
+                        cb();
+                    }
+                }
+                PostQuitMessage(0);
+                return 0;
+            }
+            if code == NIN_BALLOONTIMEOUT || code == NIN_BALLOONHIDE {
+                PostQuitMessage(0);
+                return 0;
+            }
+        } else if msg == WM_TIMER && wparam == TIMER_AUTO_CLOSE {
+            PostQuitMessage(0);
+            return 0;
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    let id = NEXT_CLASS_ID.fetch_add(1, Ordering::Relaxed);
+    let class_name: Vec<u16> = format!("CoolerLcdUpdateNotify_{id}\0")
+        .encode_utf16()
+        .collect();
+
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        if RegisterClassW(&wc) == 0 {
+            return;
+        }
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            UnregisterClassW(class_name.as_ptr(), hinstance);
+            return;
+        }
+
+        let ctx = Box::new(NotifyContext {
+            on_click: on_click.map(|f| Box::new(f) as Box<dyn FnOnce() + Send>),
+        });
+        let ctx_ptr = Box::into_raw(ctx);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+
+        // Try loading the embedded app icon (resource ID 32512 is Tauri's default), fallback to IDI_APPLICATION.
+        let icon = {
+            let app_icon = LoadIconW(hinstance, 32512usize as *const u16);
+            if !app_icon.is_null() {
+                app_icon
+            } else {
+                LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+            }
+        };
+
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 0x5452_0000 + (id & 0xFFFF);
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
+        nid.uCallbackMessage = WM_TRAY_CALLBACK;
+        nid.hIcon = icon;
+        nid.szTip = encode_utf16_fixed::<128>("Cooler LCD Studio");
+        nid.szInfoTitle = encode_utf16_fixed::<64>(title);
+        nid.szInfo = encode_utf16_fixed::<256>(body);
+        nid.dwInfoFlags = if is_error { NIIF_ERROR } else { NIIF_INFO };
+        nid.Anonymous.uTimeout = 15_000;
+
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            // Fallback timeout (25s) in case Windows suppresses balloon timeout events.
+            SetTimer(hwnd, TIMER_AUTO_CLOSE, 25_000, None);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            KillTimer(hwnd, TIMER_AUTO_CLOSE);
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        let _ = Box::from_raw(ctx_ptr as *mut c_void as *mut NotifyContext);
+        DestroyWindow(hwnd);
+        UnregisterClassW(class_name.as_ptr(), hinstance);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

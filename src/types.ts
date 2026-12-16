@@ -227,6 +227,26 @@ export interface PreviewPayload {
   status: DisplayStatus;
 }
 
+export interface DetectedUsbScreen {
+  vid: string;
+  pid: string;
+  transport: string;
+  product: string;
+}
+
+export interface HardwareDiagnostics {
+  cpu_vendor: string;
+  cpu_temp_source: string;
+  gpu_backend: string;
+  gpu_name: string | null;
+  usb_screens: DetectedUsbScreen[];
+  trcc_processes: string[];
+  has_ffmpeg: boolean;
+  has_python: boolean;
+  has_pawnio: boolean;
+  has_thermi: boolean;
+}
+
 export interface BootstrapState {
   installer_language?: 'en' | 'ru' | 'zh-CN' | null;
   themes: Theme[];

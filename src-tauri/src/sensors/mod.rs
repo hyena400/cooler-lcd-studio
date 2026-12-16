@@ -1,3 +1,4 @@
+pub mod gpu;
 pub mod music;
 pub mod pawnio;
 pub mod pdh;
@@ -11,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Components, Disks, ProcessesToUpdate, System};
 
-use crate::sensors::pawnio::PawnIoAmdTemp;
+use crate::sensors::gpu::UniversalGpuReader;
+use crate::sensors::pawnio::PawnIoCpuTemp;
 use crate::sensors::pdh::TaskManagerCounters;
 
 pub(crate) const CLOCK_SENSOR_ID: &str = "system.time";
@@ -121,8 +123,9 @@ pub struct SensorCollector {
     sys: System,
     components: Components,
     disks: Disks,
-    pawnio: Option<PawnIoAmdTemp>,
+    pawnio: Option<PawnIoCpuTemp>,
     pdh: Option<TaskManagerCounters>,
+    gpu: UniversalGpuReader,
     nvidia: NvidiaReader,
     cpu_external_temp: Option<(std::time::Instant, Option<f32>)>,
     cpu_external_updates: Option<std::sync::mpsc::Receiver<(std::time::Instant, Option<f32>)>>,
@@ -138,14 +141,16 @@ impl SensorCollector {
         sys.refresh_all();
         let components = Components::new_with_refreshed_list();
         let disks = Disks::new_with_refreshed_list();
-        let pawnio = PawnIoAmdTemp::try_open();
+        let pawnio = PawnIoCpuTemp::try_open();
         let pdh = TaskManagerCounters::try_open();
+        let gpu = UniversalGpuReader::open();
         Self {
             sys,
             components,
             disks,
             pawnio,
             pdh,
+            gpu,
             nvidia: NvidiaReader::start(),
             cpu_external_temp: None,
             cpu_external_updates: None,
@@ -297,20 +302,31 @@ impl SensorCollector {
             display_text: None,
         });
 
-        // NVIDIA GPU temperature & VRAM via nvidia-smi; prefer Task Manager PDH GPU % for load
-        let (gpu_temp, nv_gpu_load, gpu_mem_pct) = if demand.need_gpu {
-            self.nvidia.sample().unwrap_or((0.0, 0.0, 0.0))
+        // Universal GPU telemetry (NVIDIA NVML, AMD ADL2, Intel IGCL) + Windows PDH GPU % load
+        let (gpu_temp, vendor_gpu_load, gpu_mem_pct, gpu_power_w) = if demand.need_gpu {
+            let native = self.gpu.sample();
+            if native.temp_c.is_some() || native.vram_pct.is_some() || native.load_pct.is_some() {
+                (
+                    native.temp_c.unwrap_or(0.0),
+                    native.load_pct.unwrap_or(0.0),
+                    native.vram_pct.unwrap_or(0.0),
+                    native.power_w,
+                )
+            } else {
+                let (t, l, m) = self.nvidia.sample().unwrap_or((0.0, 0.0, 0.0));
+                (t, l, m, None)
+            }
         } else {
-            (0.0, 0.0, 0.0)
+            (0.0, 0.0, 0.0, None)
         };
-        let gpu_load = pdh_gpu.unwrap_or(nv_gpu_load);
+        let gpu_load = pdh_gpu.unwrap_or(vendor_gpu_load);
         readings.push(SensorReading {
             id: "gpu.temp".into(),
             name: "GPU Temp".into(),
             category: SensorCategory::Gpu,
             value: gpu_temp,
             unit: "°C".into(),
-            display_text: None,
+            display_text: (gpu_temp <= 0.1).then(|| "—".into()),
         });
         readings.push(SensorReading {
             id: "gpu.load".into(),
@@ -328,6 +344,16 @@ impl SensorCollector {
             unit: "%".into(),
             display_text: None,
         });
+        if let Some(power_w) = gpu_power_w {
+            readings.push(SensorReading {
+                id: "gpu.power".into(),
+                name: "GPU Power".into(),
+                category: SensorCategory::Gpu,
+                value: power_w,
+                unit: "W".into(),
+                display_text: None,
+            });
+        }
 
         // Primary disk usage
         if demand.need_disk {

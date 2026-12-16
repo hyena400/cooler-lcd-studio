@@ -1,5 +1,5 @@
 import { useLocale } from "../lib/i18n";
-import { Download, Power, Settings } from 'lucide-react';
+import { Download, Gauge, Power, Settings } from 'lucide-react';
 import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
@@ -31,6 +31,9 @@ export function TopBar({
   return (
     <header className="topbar">
       <div className="topbar-left">
+        <span className="brand-mark" aria-hidden="true">
+          <Gauge size={15} />
+        </span>
         <input
           className="theme-title-input"
           value={themeName}
@@ -42,8 +45,8 @@ export function TopBar({
           style={
             screenOff
               ? {
-                  background: 'rgba(255, 124, 112, 0.2)',
-                  borderColor: 'rgba(255, 124, 112, 0.55)',
+                  background: 'rgba(248, 113, 113, 0.16)',
+                  borderColor: 'rgba(248, 113, 113, 0.45)',
                   color: 'var(--danger)',
                 }
               : undefined
@@ -51,7 +54,7 @@ export function TopBar({
           onClick={onToggleScreenOff}
           title={screenOff ? t("Включить дисплей СЖО") : t("Полностью выключить дисплей СЖО")}
         >
-          <Power size={14} />
+          <Power size={13} />
           {screenOff ? t("Включить экран") : t("Выключить экран")}
         </button>
       </div>
@@ -74,21 +77,21 @@ export function TopBar({
           <button
             className="btn"
             style={{
-              background: 'rgba(94, 227, 168, 0.16)',
-              borderColor: 'rgba(94, 227, 168, 0.5)',
-              color: '#74e2bd',
+              background: 'rgba(74, 222, 128, 0.14)',
+              borderColor: 'rgba(74, 222, 128, 0.45)',
+              color: '#86efac',
             }}
             disabled={updating}
             onClick={updateInfo.download_url ? onInstallUpdate : onOpenSettings}
             title={t("Обновить с GitHub")}
           >
-            <Download size={14} />
+            <Download size={13} />
             {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
           </button>
         )}
         <button
           className="btn tabular"
-          style={{ color: 'var(--text-2)', fontSize: 12, paddingInline: 10 }}
+          style={{ color: 'var(--text-2)', fontSize: 12, paddingInline: 9 }}
           onClick={onOpenSettings}
           title={t("Обновления (GitHub)")}
         >

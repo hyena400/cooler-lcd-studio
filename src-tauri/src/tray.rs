@@ -3,18 +3,18 @@ use std::sync::{Arc, Mutex};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 
 use crate::engine::EngineSharedState;
+use crate::updater::UpdateInfo;
 
-/// Sets up the Windows system tray icon and menu.
-/// When the editor window is closed, WebView2 is destroyed to free 100% of UI RAM;
-/// clicking the tray icon recreates the editor window on demand.
-pub fn setup_tray(
-    app: &AppHandle,
-    engine: Arc<Mutex<EngineSharedState>>,
-    explicit_quit: Arc<AtomicBool>,
-) -> tauri::Result<()> {
+#[derive(Default)]
+pub struct TrayUpdateState {
+    pub pending: Mutex<Option<UpdateInfo>>,
+    pub installing: AtomicBool,
+}
+
+fn build_tray_menu(app: &AppHandle, update_version: Option<&str>) -> tauri::Result<Menu<tauri::Wry>> {
     let show_item = MenuItem::with_id(app, "show", "Открыть редактор", true, None::<&str>)?;
     let screen_item = MenuItem::with_id(
         app,
@@ -26,13 +26,39 @@ pub fn setup_tray(
     let pause_item = MenuItem::with_id(app, "pause", "Пауза / Продолжить", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&show_item, &screen_item, &pause_item, &quit_item])?;
+    if let Some(version) = update_version {
+        let update_item = MenuItem::with_id(
+            app,
+            "install_update",
+            format!("Обновить до {version}"),
+            true,
+            None::<&str>,
+        )?;
+        Menu::with_items(
+            app,
+            &[&update_item, &show_item, &screen_item, &pause_item, &quit_item],
+        )
+    } else {
+        Menu::with_items(app, &[&show_item, &screen_item, &pause_item, &quit_item])
+    }
+}
+
+/// Sets up the Windows system tray icon and menu.
+/// When the editor window is closed, WebView2 is destroyed to free 100% of UI RAM;
+/// clicking the tray icon recreates the editor window on demand.
+pub fn setup_tray(
+    app: &AppHandle,
+    engine: Arc<Mutex<EngineSharedState>>,
+    explicit_quit: Arc<AtomicBool>,
+) -> tauri::Result<()> {
+    let menu = build_tray_menu(app, None)?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .tooltip("Cooler LCD Studio")
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id.as_ref() {
+            "install_update" => trigger_tray_update_install(app_handle.clone()),
             "show" => show_or_recreate_main_window(app_handle),
             "toggle_screen" => {
                 let next_settings = engine.lock().ok().map(|mut eng| {
@@ -85,6 +111,96 @@ pub fn setup_tray(
 
     builder.build(app)?;
     Ok(())
+}
+
+/// Updates the tray menu/tooltip, notifies the frontend, and pops up a clickable Windows
+/// notification above the system tray to download and install the new release.
+pub fn notify_update_available(app: &AppHandle, info: UpdateInfo) {
+    let version = info.latest_version.clone();
+    if let Ok(mut pending) = app.state::<TrayUpdateState>().pending.lock() {
+        *pending = Some(info.clone());
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        if let Ok(menu) = build_tray_menu(app, Some(&version)) {
+            let _ = tray.set_menu(Some(menu));
+        }
+        let _ = tray.set_tooltip(Some(format!(
+            "Cooler LCD Studio — доступно обновление {version}"
+        )));
+    }
+
+    let _ = app.emit("update-available", &info);
+
+    let app_for_click = app.clone();
+    crate::updater::show_tray_notification(
+        &format!("Доступно обновление {version}"),
+        "Нажмите на уведомление, чтобы скачать и установить новую версию Cooler LCD Studio.",
+        false,
+        Some(move || {
+            trigger_tray_update_install(app_for_click);
+        }),
+    );
+}
+
+/// Downloads and installs the pending GitHub update from a tray notification or tray menu click.
+pub fn trigger_tray_update_install(app: AppHandle) {
+    let update_state = app.state::<TrayUpdateState>();
+    let info = update_state
+        .pending
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    let Some(info) = info else {
+        return;
+    };
+    let Some(download_url) = info.download_url else {
+        return;
+    };
+    if update_state
+        .installing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let version = info.latest_version;
+    let asset_name = info.asset_name;
+    crate::updater::show_tray_notification::<fn()>(
+        &format!("Загрузка обновления {version}"),
+        "Скачиваем новую версию с GitHub. Приложение перезапустится автоматически.",
+        false,
+        None,
+    );
+
+    let _ = std::thread::Builder::new()
+        .name("tray-update-install".into())
+        .spawn(move || {
+            match crate::updater::download_and_schedule_install(
+                &download_url,
+                asset_name.as_deref(),
+            ) {
+                Ok(()) => {
+                    app.state::<crate::commands::AppState>()
+                        .explicit_quit
+                        .store(true, Ordering::SeqCst);
+                    app.exit(0);
+                }
+                Err(err) => {
+                    app.state::<TrayUpdateState>()
+                        .installing
+                        .store(false, Ordering::SeqCst);
+                    tracing::warn!("Tray update install failed: {err}");
+                    crate::updater::show_tray_notification::<fn()>(
+                        "Не удалось установить обновление",
+                        &err.to_string(),
+                        true,
+                        None,
+                    );
+                }
+            }
+        });
 }
 
 pub fn show_or_recreate_main_window(app: &AppHandle) {

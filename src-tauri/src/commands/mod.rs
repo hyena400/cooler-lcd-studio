@@ -324,6 +324,72 @@ pub fn import_trcc_theme(path: String, state: State<'_, AppState>) -> AppResult<
     Ok(theme)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct HardwareDiagnostics {
+    pub cpu_vendor: String,
+    pub cpu_temp_source: String,
+    pub gpu_backend: String,
+    pub gpu_name: Option<String>,
+    pub usb_screens: Vec<crate::device::DetectedUsbScreen>,
+    pub trcc_processes: Vec<String>,
+    pub has_ffmpeg: bool,
+    pub has_python: bool,
+    pub has_pawnio: bool,
+    pub has_thermi: bool,
+}
+
+#[tauri::command]
+pub async fn get_diagnostics() -> AppResult<HardwareDiagnostics> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let vendor = match crate::sensors::pawnio::detect_cpu_vendor() {
+            crate::sensors::pawnio::CpuVendor::Amd => "AMD",
+            crate::sensors::pawnio::CpuVendor::Intel => "Intel",
+            crate::sensors::pawnio::CpuVendor::Unknown => "Unknown",
+        };
+        let pawnio = crate::sensors::pawnio::PawnIoCpuTemp::try_open();
+        let has_pawnio = std::path::Path::new(r"C:\Program Files\PawnIO\PawnIOLib.dll").is_file();
+        let has_thermi = std::path::Path::new(r"C:\Program Files\thermi\thermi-cli.exe").is_file();
+        let cpu_temp_source = if let Some(ref p) = pawnio {
+            p.label().to_string()
+        } else if has_thermi {
+            "Thermi / LibreHardwareMonitor".into()
+        } else {
+            "WMI / HWiNFO / sysinfo".into()
+        };
+
+        let gpu = crate::sensors::gpu::UniversalGpuReader::open();
+        let gpu_backend = gpu.backend_name().to_string();
+        let gpu_name = gpu.gpu_name();
+
+        let has_ffmpeg = crate::installed_file("cooler-lcd-runtime/ffmpeg/ffmpeg.exe").is_some()
+            || crate::installed_file("ffmpeg.exe").is_some();
+        let has_python = crate::installed_file("cooler-lcd-runtime/python/pythonw.exe").is_some()
+            || crate::installed_file("cooler-lcd-runtime/python/python.exe").is_some();
+
+        HardwareDiagnostics {
+            cpu_vendor: vendor.into(),
+            cpu_temp_source,
+            gpu_backend,
+            gpu_name,
+            usb_screens: crate::device::list_thermalright_usb_devices(),
+            trcc_processes: crate::device::running_trcc_processes(),
+            has_ffmpeg,
+            has_python,
+            has_pawnio,
+            has_thermi,
+        }
+    })
+    .await
+    .map_err(|err| AppError::Theme(format!("Ошибка диагностики: {err}")))
+}
+
+#[tauri::command]
+pub async fn stop_trcc() -> AppResult<usize> {
+    tauri::async_runtime::spawn_blocking(crate::device::stop_trcc_processes)
+        .await
+        .map_err(|err| AppError::Theme(format!("Не удалось закрыть TRCC: {err}")))
+}
+
 #[tauri::command]
 pub async fn check_for_updates() -> AppResult<crate::updater::UpdateInfo> {
     tauri::async_runtime::spawn_blocking(crate::updater::check_for_updates)

@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::device::catalog::{find_profile_by_id, resolve_profile, DisplayProfile};
-use crate::device::usb::UsbDisplay;
-use crate::device::DisplayTransport;
+use crate::device::{open_any_display, DisplayTransport};
 use crate::media::decoder::{load_media, DecodedMedia};
 use crate::render::canvas::{
     compose_frame, compose_frame_with_overlay, encode_frame, measure_layers, panel_frame,
@@ -215,7 +214,7 @@ pub fn spawn_engine(
                 && last_reconnect.elapsed() >= RECONNECT_INTERVAL
             {
                 last_reconnect = Instant::now();
-                match UsbDisplay::open_first() {
+                match open_any_display() {
                     Ok(disp) => {
                         let detected_id = disp.profile().id.clone();
                         tracing::info!(
@@ -237,7 +236,7 @@ pub fn spawn_engine(
                                 }
                             }
                         }
-                        transport = Some(Box::new(disp));
+                        transport = Some(disp);
                     }
                     Err(err) => {
                         if let Ok(mut st) = shared.lock() {

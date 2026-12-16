@@ -1,15 +1,17 @@
 import { useLocale } from "../lib/i18n";
-import { Download, Power, Settings } from 'lucide-react';
+import { Download, Moon, Power, Settings, Sun } from 'lucide-react';
 import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
   themeName: string;
   appVersion: string;
+  uiTheme: 'light' | 'dark';
   screenOff: boolean;
   status: DisplayStatus;
   updateInfo: UpdateInfo | null;
   updating: boolean;
   onNameChange: (name: string) => void;
+  onToggleUiTheme: () => void;
   onToggleScreenOff: () => void;
   onInstallUpdate: () => void;
   onOpenSettings: () => void;
@@ -18,11 +20,13 @@ interface TopBarProps {
 export function TopBar({
   themeName,
   appVersion,
+  uiTheme,
   screenOff,
   status,
   updateInfo,
   updating,
   onNameChange,
+  onToggleUiTheme,
   onToggleScreenOff,
   onInstallUpdate,
   onOpenSettings,
@@ -41,16 +45,7 @@ export function TopBar({
           aria-label={t("Название темы")}
         />
         <button
-          className="btn"
-          style={
-            screenOff
-              ? {
-                  background: 'rgba(248, 113, 113, 0.16)',
-                  borderColor: 'rgba(248, 113, 113, 0.45)',
-                  color: 'var(--danger)',
-                }
-              : undefined
-          }
+          className={`btn ${screenOff ? 'btn-danger' : ''}`}
           onClick={onToggleScreenOff}
           title={screenOff ? t("Включить дисплей СЖО") : t("Полностью выключить дисплей СЖО")}
         >
@@ -61,7 +56,7 @@ export function TopBar({
 
       <div className="topbar-center">
         <div className="status-pill tabular" title={t(status.error ?? 'Подключено')}>
-          <span className={`status-dot ${status.connected ? 'connected' : ''}`} />
+          <span className={`status-dot ${status.connected ? 'ok' : ''}`} />
           <span>{status.model_name}</span>
           <span>·</span>
           <span>
@@ -75,12 +70,7 @@ export function TopBar({
       <div className="topbar-right">
         {updateInfo?.update_available && (
           <button
-            className="btn"
-            style={{
-              background: 'rgba(74, 222, 128, 0.14)',
-              borderColor: 'rgba(74, 222, 128, 0.45)',
-              color: '#86efac',
-            }}
+            className="btn btn-ok"
             disabled={updating}
             onClick={updateInfo.download_url ? onInstallUpdate : onOpenSettings}
             title={t("Обновить с GitHub")}
@@ -89,6 +79,14 @@ export function TopBar({
             {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
           </button>
         )}
+        <button
+          className="btn btn-icon"
+          onClick={onToggleUiTheme}
+          title={uiTheme === 'light' ? t("Тёмная тема") : t("Светлая тема")}
+          aria-label={uiTheme === 'light' ? t("Тёмная тема") : t("Светлая тема")}
+        >
+          {uiTheme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+        </button>
         <button
           className="btn tabular"
           style={{ color: 'var(--text-2)', fontSize: 12, paddingInline: 9 }}

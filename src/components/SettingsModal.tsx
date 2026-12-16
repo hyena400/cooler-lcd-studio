@@ -355,12 +355,7 @@ export function SettingsModal({
             </button>
             {updateInfo?.update_available && updateInfo.download_url && (
               <button
-                className="btn"
-                style={{
-                  background: 'rgba(94, 227, 168, 0.16)',
-                  borderColor: 'rgba(94, 227, 168, 0.5)',
-                  color: '#74e2bd',
-                }}
+                className="btn btn-ok"
                 disabled={updating}
                 onClick={onInstallUpdate}
               >

@@ -74,6 +74,14 @@ export function App() {
   const [contrast, setContrast] = useState<ContrastReport[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [uiTheme, setUiTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('cooler-lcd.ui-theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+  useEffect(() => {
+    document.documentElement.dataset.uiTheme = uiTheme;
+    localStorage.setItem('cooler-lcd.ui-theme', uiTheme);
+  }, [uiTheme]);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -526,11 +534,13 @@ export function App() {
       <TopBar
         themeName={draft.name}
         appVersion={`v${pkg.version}`}
+        uiTheme={uiTheme}
         screenOff={Boolean(status.screen_off)}
         status={status}
         updateInfo={updateInfo}
         updating={updating}
         onNameChange={(name) => patchTheme({ name })}
+        onToggleUiTheme={() => setUiTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         onToggleScreenOff={() => run(handleToggleScreenOff)}
         onInstallUpdate={() => run(handleInstallUpdate)}
         onOpenSettings={() => setShowSettings(true)}

@@ -251,6 +251,8 @@ const translations: Record<string, [string, string]> = {
   "Менять тему каждые": ["Switch theme every","切换间隔"],
   "сек": ["sec","秒"],
   "Город для виджета Погоды": ["City for Weather widget","天气小组件城市"],
+  "Светлая тема": ["Light theme","浅色主题"],
+  "Тёмная тема": ["Dark theme","深色主题"],
 };
 
 const LANGUAGE_KEY = 'thermalright.interface-language';

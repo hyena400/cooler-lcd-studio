@@ -4,19 +4,16 @@ import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotate
 import { useRef, useState } from 'react';
 import {
   Activity,
-  AudioWaveform,
   BatteryMedium,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Clock3,
   CloudSun,
   Image as ImageIcon,
   Music,
   Pause,
   Play,
   Sparkles,
-  TrendingUp,
   Type,
 } from 'lucide-react';
 import {
@@ -903,21 +900,9 @@ export function ScreenStage({
           <CloudSun size={13} />
           + {t("Погода")}
         </button>
-        <button type="button" className="dock-btn" onClick={() => onAddLayer('sparkline')}>
-          <TrendingUp size={13} />
-          + {t("График")}
-        </button>
-        <button type="button" className="dock-btn" onClick={() => onAddLayer('audio_visualizer')}>
-          <AudioWaveform size={13} />
-          + {t("Эквалайзер")}
-        </button>
-        <button type="button" className="dock-btn" onClick={() => onAddLayer('analog_clock')}>
-          <Clock3 size={13} />
-          + {t("Стрелки")}
-        </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('clock')}>
           <Clock size={13} />
-          + {t("Время")}
+          + {t("Часы")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('music')}>
           <Music size={13} />
@@ -927,18 +912,9 @@ export function ScreenStage({
           <Type size={13} />
           + {t("Текст")}
         </button>
-        <span className="dock-divider" aria-hidden="true" />
         <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('chatgpt')}>
           <Sparkles size={13} />
-          + ChatGPT
-        </button>
-        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('antigravity')}>
-          <Sparkles size={13} />
-          + Antigravity
-        </button>
-        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('claude')}>
-          <Sparkles size={13} />
-          + Claude
+          + AI
         </button>
         <span className="dock-divider" aria-hidden="true" />
         <button

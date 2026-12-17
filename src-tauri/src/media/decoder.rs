@@ -144,12 +144,20 @@ fn load_gif(path: &Path, width: u32, height: u32) -> AppResult<DecodedMedia> {
     let decoder = GifDecoder::new(BufReader::new(file))
         .map_err(|e| AppError::Media(format!("invalid GIF {}: {e}", path.display())))?;
     let mut frames = Vec::new();
+    const MAX_GIF_FRAMES: usize = 180;
     for frame in decoder.into_frames() {
-        let f = frame.map_err(|e| AppError::Media(format!("failed decoding GIF frame: {e}")))?;
+        let f = match frame {
+            Ok(f) => f,
+            Err(_) if !frames.is_empty() => break,
+            Err(e) => return Err(AppError::Media(format!("failed decoding GIF frame: {e}"))),
+        };
         let (num, den) = f.delay().numer_denom_ms();
         let delay = num.checked_div(den).unwrap_or(42).max(16);
         let rgba = fit_cover_uncropped(DynamicImage::ImageRgba8(f.into_buffer()), width, height);
         frames.push(MediaFrame::from_rgba(&rgba, delay)?);
+        if frames.len() >= MAX_GIF_FRAMES {
+            break;
+        }
     }
 
     if frames.is_empty() {

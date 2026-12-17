@@ -2,8 +2,10 @@ import { useLocale } from "./lib/i18n";
 import { useEffect, useRef, useState } from 'react';
 import pkg from '../package.json';
 import { fitLayer } from './lib/layerBounds';
+import { buildThemeFromPreset } from './lib/themePresets';
 import { Inspector } from './components/Inspector';
 import { LayerSidebar } from './components/LayerSidebar';
+import { PresetPickerModal } from './components/PresetPickerModal';
 import { ScreenStage } from './components/ScreenStage';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
@@ -75,6 +77,7 @@ export function App() {
   const [contrast, setContrast] = useState<ContrastReport[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showCreatePreset, setShowCreatePreset] = useState(false);
   const [uiTheme, setUiTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('cooler-lcd.ui-theme');
     return saved === 'dark' ? 'dark' : 'light';
@@ -224,6 +227,19 @@ export function App() {
     const fitted = fitLayer(layer, status.width, status.height);
     setDraft(prev => prev ? { ...prev, layers: [...prev.layers, fitted] } : prev);
     setSelectedLayerId(layer.id);
+  };
+
+  const handleCreateFromPreset = (presetId: string) => {
+    const created = buildThemeFromPreset(
+      presetId,
+      status.width,
+      status.height,
+      draft.rotation ?? 0,
+      themes.map((th) => th.name),
+    );
+    setDraft(created);
+    setSelectedLayerId(BACKGROUND_LAYER_ID);
+    setShowCreatePreset(false);
   };
 
   const handleAddSensor = () => {
@@ -605,6 +621,7 @@ export function App() {
             setDraft(t);
             setSelectedLayerId(t.layers[0]?.id ?? BACKGROUND_LAYER_ID);
           }}
+          onCreateTheme={() => setShowCreatePreset(true)}
           onDeleteTheme={setThemeToDelete}
           onImportTrcc={() => run(handleImportTrcc)}
           onExportTheme={() => run(handleExportTheme)}
@@ -663,6 +680,13 @@ export function App() {
               onClick={() => run(handleDeleteTheme)}>{t("Удалить")}</button>
           </div>
         </dialog>
+      )}
+
+      {showCreatePreset && (
+        <PresetPickerModal
+          onPick={handleCreateFromPreset}
+          onClose={() => setShowCreatePreset(false)}
+        />
       )}
 
       {showSettings && (

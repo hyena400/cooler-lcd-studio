@@ -40,6 +40,8 @@ pub enum GaugeStyle {
     Horseshoe,
     Circle,
     Semi,
+    Segmented,
+    MinimalRing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -326,6 +328,8 @@ pub enum Layer {
         show_seconds: bool,
         #[serde(default = "default_true")]
         show_ticks: bool,
+        #[serde(default)]
+        show_digital: bool,
         #[serde(default)]
         backdrop: bool,
         #[serde(default)]
@@ -671,7 +675,8 @@ impl ThemeStore {
             let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(theme) = serde_json::from_str::<Theme>(&raw) {
+                    if let Ok(mut theme) = serde_json::from_str::<Theme>(&raw) {
+                        migrate_legacy_battery_ids(&mut theme);
                         themes.push(theme);
                     }
                 }
@@ -711,6 +716,29 @@ fn write_json_atomically(path: &std::path::Path, value: &impl Serialize) -> AppR
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+fn migrate_legacy_battery_ids(theme: &mut Theme) {
+    for layer in &mut theme.layers {
+        let sensor_id = match layer {
+            Layer::SensorValue { sensor_id, .. }
+            | Layer::RingGauge { sensor_id, .. }
+            | Layer::BarGauge { sensor_id, .. }
+            | Layer::Sparkline { sensor_id, .. } => sensor_id,
+            _ => continue,
+        };
+        let migrated = match sensor_id.as_str() {
+            "battery.usb_3837_1018" | "battery.usb_3837_4033" => {
+                Some("battery.dev_mchose_a7_v3_ultra")
+            }
+            "battery.usb_3837_6045" | "battery.usb_3837_6044" => Some("battery.dev_mchose_x9"),
+            "battery.usb_41e4_2001" => Some("battery.dev_mchose_2_4g_wireless"),
+            _ => None,
+        };
+        if let Some(next) = migrated {
+            *sensor_id = next.into();
+        }
+    }
 }
 
 fn sanitize_id(id: &str) -> AppResult<String> {

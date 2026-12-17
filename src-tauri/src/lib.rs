@@ -28,7 +28,7 @@ use crate::commands::{
     apply_theme, check_for_updates, delete_theme, download_gif_background, export_theme,
     get_bootstrap_state, get_diagnostics, import_background_media, import_theme_json,
     import_trcc_theme, install_update, preview_layers, refresh_wireless_batteries,
-    relaunch_as_admin, search_gifs, set_paused, set_screen_off, step_frame, stop_trcc,
+    relaunch_as_admin, search_gifs, search_weather_cities, set_paused, set_screen_off, step_frame, stop_trcc,
     update_settings, AppState,
 };
 use crate::engine::{spawn_engine, EngineSharedState};
@@ -175,6 +175,7 @@ pub fn run() {
             export_theme,
             import_theme_json,
             search_gifs,
+            search_weather_cities,
             download_gif_background,
             get_diagnostics,
             refresh_wireless_batteries,

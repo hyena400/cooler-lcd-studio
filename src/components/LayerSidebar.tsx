@@ -17,6 +17,7 @@ import {
   Minus,
   Music2,
   Palette,
+  Plus,
   Trash2,
   TrendingUp,
   Type,
@@ -26,7 +27,6 @@ import {
 import {
   BACKGROUND_LAYER_ID,
   CLOCK_SENSOR_ID,
-  SENSOR_SHAPES,
   type BackgroundSource,
   type Layer,
   type SensorSnapshot,
@@ -45,6 +45,7 @@ interface LayerSidebarProps {
   onToggleLayerLock: (layer: Layer) => void;
   onDeleteLayer: (id: string) => void;
   onSelectTheme: (theme: Theme) => void;
+  onCreateTheme: () => void;
   onDeleteTheme: (theme: Theme) => void;
   onImportTrcc: () => void;
   onExportTheme: () => void;
@@ -78,6 +79,7 @@ export function LayerSidebar({
   onToggleLayerLock,
   onDeleteLayer,
   onSelectTheme,
+  onCreateTheme,
   onDeleteTheme,
   onImportTrcc,
   onExportTheme,
@@ -114,17 +116,7 @@ export function LayerSidebar({
       return layer.label || layer.sensor_id;
     }
     const reading = sensors.readings.find((r) => r.id === layer.sensor_id);
-    const name = reading?.name || ('label' in layer && layer.label) || t('Датчик');
-    const shape =
-      layer.kind === 'ring_gauge'
-        ? layer.style ?? 'horseshoe'
-        : layer.kind === 'bar_gauge'
-          ? 'bar'
-          : layer.kind === 'sparkline'
-            ? 'sparkline'
-            : 'value';
-    const shapeLabel = SENSOR_SHAPES.find(([id]) => id === shape)?.[1];
-    return shapeLabel ? `${name} · ${t(shapeLabel)}` : name;
+    return reading?.name || ('label' in layer && layer.label) || t('Датчик');
   };
 
   const bgInfo = backgroundLabel(background, t);
@@ -169,6 +161,7 @@ export function LayerSidebar({
                 <div
                   key={layer.id}
                   className={`layer-row ${selectedLayerId === layer.id ? 'selected' : ''}`}
+                  title={label}
                   onClick={() => onSelectLayer(layer.id)}
                   role="button"
                   tabIndex={0}
@@ -238,6 +231,14 @@ export function LayerSidebar({
           </div>
         ) : (
           <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: '100%', marginBottom: 8 }}
+              onClick={onCreateTheme}
+            >
+              <Plus size={14} /> {t("Создать тему")}
+            </button>
             <div className="theme-chip-list">
               {themes.map((theme) => (
                 <div className="theme-row" key={theme.id}>

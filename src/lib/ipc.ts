@@ -349,6 +349,17 @@ export async function importThemeFile(): Promise<Theme | null> {
   return invoke<Theme>('import_theme_json', { path });
 }
 
+export interface CitySuggestion {
+  name: string;
+  admin1: string;
+  country: string;
+}
+
+export async function searchWeatherCities(query: string): Promise<CitySuggestion[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CitySuggestion[]>('search_weather_cities', { query });
+}
+
 export async function searchGifs(query: string): Promise<GifResult[]> {
   if (!isTauriRuntime()) return [];
   return invoke<GifResult[]>('search_gifs', { query });

@@ -96,11 +96,23 @@ pub struct SensorSnapshot {
 
 impl SensorSnapshot {
     pub fn value_of(&self, id: &str) -> Option<f32> {
-        self.readings.iter().find(|r| r.id == id).map(|r| r.value)
+        self.get(id).map(|r| r.value)
     }
 
     pub fn get(&self, id: &str) -> Option<&SensorReading> {
-        self.readings.iter().find(|r| r.id == id)
+        if let Some(found) = self.readings.iter().find(|r| r.id == id) {
+            return Some(found);
+        }
+        // Backwards compatibility for themes saved with old PID-based battery IDs
+        let alias = match id {
+            "battery.usb_3837_1018" | "battery.usb_3837_4033" => {
+                Some("battery.dev_mchose_a7_v3_ultra")
+            }
+            "battery.usb_3837_6045" => Some("battery.dev_mchose_x9"),
+            "battery.usb_41e4_2001" => Some("battery.dev_mchose_2_4g_wireless"),
+            _ => None,
+        };
+        alias.and_then(|a| self.readings.iter().find(|r| r.id == a))
     }
 
     pub fn as_map(&self) -> HashMap<String, f32> {
@@ -459,9 +471,10 @@ impl SensorCollector {
 
         // Wireless peripheral batteries (Bluetooth, XInput, 2.4 GHz dongles)
         for dev in self.batteries.sample(demand.need_battery) {
+            let icon = battery::device_emoji(&dev.kind);
             readings.push(SensorReading {
                 id: dev.id,
-                name: format!("🔋 {}", dev.name),
+                name: format!("{icon} {}", dev.name),
                 category: SensorCategory::System,
                 value: dev.percent,
                 unit: "%".into(),

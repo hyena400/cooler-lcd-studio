@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::device::catalog::{all_profiles, DisplayProfile};
@@ -109,6 +109,9 @@ pub fn apply_theme(theme: Theme, state: State<'_, AppState>) -> AppResult<Vec<Th
         eng.media_dirty = true;
     }
     eng.render_dirty = true;
+    if let Some(thread) = &eng.display_thread {
+        thread.unpark();
+    }
     drop(eng);
     store.list_themes()
 }
@@ -496,6 +499,152 @@ pub async fn import_background_media(path: String, app: AppHandle) -> AppResult<
     .map_err(|e| AppError::Theme(format!("Ошибка копирования файла: {e}")))?
 }
 
+fn percent_encode_slug(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in input.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_dash && !out.is_empty() {
+                out.push('-');
+                prev_dash = true;
+            }
+        } else if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).as_bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+            prev_dash = false;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn extract_tenor_gifs(html: &str, limit: usize) -> Vec<GifResult> {
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("https://media") {
+        let candidate = &rest[pos..];
+        let end = candidate
+            .find(|c: char| matches!(c, '"' | '\'' | ' ' | '<' | '>' | '\\' | ')' | '\n' | '\r'))
+            .unwrap_or(candidate.len());
+        let url = &candidate[..end];
+        rest = &candidate[end.max(1)..];
+
+        if !url.ends_with(".gif") || !url.contains(".tenor.com/") {
+            continue;
+        }
+        // Prefer Tenor search thumbnails (`AAAAM/`) or full GIFs (`AAAAC/`)
+        if !url.contains("AAAAM/") && !url.contains("AAAAC/") {
+            continue;
+        }
+        let full = url.replace("AAAAM/", "AAAAC/");
+        if !seen.insert(full.clone()) {
+            continue;
+        }
+        let stem = url
+            .rsplit('/')
+            .next()
+            .unwrap_or("gif")
+            .trim_end_matches(".gif")
+            .replace('-', " ");
+        let idx = results.len() + 1;
+        results.push(GifResult {
+            id: format!("tenor-{idx}"),
+            title: if stem.is_empty() {
+                format!("GIF {idx}")
+            } else {
+                stem
+            },
+            preview_url: url.to_string(),
+            gif_url: full,
+        });
+        if results.len() >= limit {
+            break;
+        }
+    }
+    results
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CitySuggestion {
+    pub name: String,
+    pub admin1: String,
+    pub country: String,
+}
+
+#[tauri::command]
+pub async fn search_weather_cities(query: String) -> AppResult<Vec<CitySuggestion>> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let trimmed = query.trim();
+            if trimmed.chars().count() < 2 {
+                return Ok(Vec::new());
+            }
+            let mut encoded = String::new();
+            for b in trimmed.as_bytes() {
+                if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.') {
+                    encoded.push(*b as char);
+                } else if *b == b' ' {
+                    encoded.push_str("%20");
+                } else {
+                    encoded.push_str(&format!("%{b:02X}"));
+                }
+            }
+            let url = format!(
+                "https://geocoding-api.open-meteo.com/v1/search?name={encoded}&count=6&language=ru&format=json"
+            );
+            let output = Command::new("curl.exe")
+                .args(["-4", "-sS", "--max-time", "6", &url])
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(AppError::Io)?;
+            if !output.status.success() {
+                return Ok(Vec::new());
+            }
+            #[derive(serde::Deserialize)]
+            struct GeoResp {
+                #[serde(default)]
+                results: Vec<GeoItem>,
+            }
+            #[derive(serde::Deserialize)]
+            struct GeoItem {
+                name: String,
+                #[serde(default)]
+                admin1: String,
+                #[serde(default)]
+                country: String,
+            }
+            let parsed: GeoResp =
+                serde_json::from_slice(&output.stdout).unwrap_or(GeoResp { results: vec![] });
+            Ok(parsed
+                .results
+                .into_iter()
+                .map(|r| CitySuggestion {
+                    name: r.name,
+                    admin1: r.admin1,
+                    country: r.country,
+                })
+                .collect())
+        })
+        .await
+        .map_err(|e| AppError::Theme(e.to_string()))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = query;
+        Ok(Vec::new())
+    }
+}
+
 #[tauri::command]
 pub async fn search_gifs(query: String) -> AppResult<Vec<GifResult>> {
     #[cfg(windows)]
@@ -504,73 +653,34 @@ pub async fn search_gifs(query: String) -> AppResult<Vec<GifResult>> {
             use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let q = query.trim().to_string();
-            if q.is_empty() {
+            let slug = percent_encode_slug(&query);
+            if slug.is_empty() {
                 return Ok(Vec::new());
             }
-            let script = r#"
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$ua = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' }
-$slug = [Uri]::EscapeDataString(($env:GIF_QUERY.Trim() -replace '\s+', '-'))
-$html = (Invoke-WebRequest -Uri "https://tenor.com/search/$slug-gifs" -UseBasicParsing -TimeoutSec 10 -Headers $ua).Content
-$urls = [regex]::Matches($html, 'https://media[0-9]?\.tenor\.com/[A-Za-z0-9_\-]+/[A-Za-z0-9_\-\.]+\.gif') | ForEach-Object { $_.Value } | Select-Object -Unique | Select-Object -First 15
-$items = @()
-$idx = 0
-foreach ($u in $urls) {
-    $idx++
-    $full = $u -replace 'AAAAM/', 'AAAAC/'
-    $name = ([IO.Path]::GetFileNameWithoutExtension($u) -replace '-', ' ')
-    $items += [ordered]@{
-        id = "tenor-$idx"
-        title = if ($name) { $name } else { "GIF $idx" }
-        preview_url = [string]$u
-        gif_url = [string]$full
-    }
-}
-if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject @($items) -Compress }
-"#;
-            let output = Command::new("powershell.exe")
+            let url = format!("https://tenor.com/search/{slug}-gifs");
+            let output = Command::new("curl.exe")
                 .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    script,
+                    "-sS",
+                    "-L",
+                    "--max-time",
+                    "12",
+                    "-A",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    &url,
                 ])
-                .env("GIF_QUERY", q)
                 .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(AppError::Io)?;
             if !output.status.success() {
-                return Err(AppError::Theme("Не удалось загрузить GIF из Tenor".into()));
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(AppError::Theme(format!(
+                    "Не удалось загрузить GIF из Tenor: {}",
+                    err.trim()
+                )));
             }
-            let raw = String::from_utf8_lossy(&output.stdout);
-            let trimmed = raw.trim().trim_start_matches('\u{feff}');
-            if trimmed.is_empty() || trimmed == "null" {
-                return Ok(Vec::new());
-            }
-            #[derive(serde::Deserialize)]
-            struct RawGif {
-                id: String,
-                title: String,
-                preview_url: String,
-                gif_url: String,
-            }
-            let list: Vec<RawGif> = serde_json::from_str(trimmed)
-                .map_err(|e| AppError::Theme(format!("Ошибка ответа GIF: {e}")))?;
-            Ok(list
-                .into_iter()
-                .map(|g| GifResult {
-                    id: g.id,
-                    title: g.title,
-                    preview_url: g.preview_url,
-                    gif_url: g.gif_url,
-                })
-                .collect())
+            let html = String::from_utf8_lossy(&output.stdout);
+            Ok(extract_tenor_gifs(&html, 15))
         })
         .await
         .map_err(|e| AppError::Theme(e.to_string()))?
@@ -618,28 +728,53 @@ pub async fn download_gif_background(url: String, app: AppHandle) -> AppResult<S
             use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = r#"
-$ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Invoke-WebRequest -Uri $env:GIF_URL -OutFile $env:GIF_OUT -UseBasicParsing -TimeoutSec 30
-"#;
-            let out = Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    script,
-                ])
-                .env("GIF_URL", &url)
-                .env("GIF_OUT", &dest_clone)
-                .stdin(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(AppError::Io)?;
-            if !out.status.success() {
-                return Err(AppError::Theme("Не удалось скачать GIF".into()));
+            let dest_str = dest_clone.to_string_lossy().into_owned();
+            let mut candidates = vec![url.clone()];
+            if url.contains("AAAAC/") {
+                candidates.push(url.replace("AAAAC/", "AAAAM/"));
+            }
+            let mut last_err = String::new();
+            let mut ok = false;
+            for candidate in &candidates {
+                let out = Command::new("curl.exe")
+                    .args([
+                        "-4",
+                        "-sS",
+                        "-L",
+                        "--fail",
+                        "--connect-timeout",
+                        "8",
+                        "--max-time",
+                        "25",
+                        "--retry",
+                        "2",
+                        "--retry-delay",
+                        "1",
+                        "-A",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                        "-o",
+                        &dest_str,
+                        candidate,
+                    ])
+                    .stdin(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map_err(AppError::Io)?;
+                if out.status.success()
+                    && std::fs::metadata(&dest_clone).is_ok_and(|m| m.len() > 256)
+                {
+                    ok = true;
+                    break;
+                }
+                last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            }
+            if !ok {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err(AppError::Theme(if last_err.is_empty() {
+                    "Не удалось скачать GIF".into()
+                } else {
+                    format!("Не удалось скачать GIF: {last_err}")
+                }));
             }
             Ok(())
         })
@@ -652,6 +787,7 @@ Invoke-WebRequest -Uri $env:GIF_URL -OutFile $env:GIF_OUT -UseBasicParsing -Time
 
 #[tauri::command]
 pub async fn refresh_wireless_batteries(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::sensors::battery::WirelessBattery>> {
     let found = tauri::async_runtime::spawn_blocking(
@@ -659,16 +795,17 @@ pub async fn refresh_wireless_batteries(
     )
     .await
     .map_err(|err| AppError::Theme(format!("Ошибка поиска устройств: {err}")))?;
-    if let Ok(mut eng) = state.engine.lock() {
+    let snapshot = if let Ok(mut eng) = state.engine.lock() {
         eng.latest_sensors
             .readings
             .retain(|r| !r.id.starts_with("battery."));
         for dev in &found {
+            let icon = crate::sensors::battery::device_emoji(&dev.kind);
             eng.latest_sensors
                 .readings
                 .push(crate::sensors::SensorReading {
                     id: dev.id.clone(),
-                    name: format!("🔋 {}", dev.name),
+                    name: format!("{icon} {}", dev.name),
                     category: crate::sensors::SensorCategory::System,
                     value: dev.percent,
                     unit: "%".into(),
@@ -680,6 +817,15 @@ pub async fn refresh_wireless_batteries(
                 });
         }
         eng.render_dirty = true;
+        if let Some(thread) = &eng.display_thread {
+            thread.unpark();
+        }
+        Some(eng.latest_sensors.clone())
+    } else {
+        None
+    };
+    if let Some(snap) = snapshot {
+        let _ = app.emit("sensors-updated", &snap);
     }
     Ok(found)
 }

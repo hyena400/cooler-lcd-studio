@@ -201,7 +201,6 @@ pub fn spawn_engine(
         let mut last_preview_emit = next_frame - PREVIEW_EMIT_INTERVAL;
         let mut contrast_theme_signature: Option<(String, usize)> = None;
         let mut cached_overlay: Option<(u32, u32, tiny_skia::Pixmap)> = None;
-        let mut audio_sampler = crate::sensors::audio::AudioSpectrumSampler::new();
         let mut last_carousel_switch = Instant::now();
         let mut carousel_idx: usize = 0;
         let mut override_theme_cache: Option<(String, Theme)> = None;
@@ -438,29 +437,19 @@ pub fn spawn_engine(
             }
 
             // 4. Read latest sensors from dedicated background thread
-            let mut sensors = shared
+            let sensors = shared
                 .lock()
                 .map(|st| st.latest_sensors.clone())
                 .unwrap_or_default();
-
-            let has_visualizer = !screen_off
-                && theme
-                    .layers
-                    .iter()
-                    .any(|layer| matches!(layer, Layer::AudioVisualizer { .. }));
-            if has_visualizer {
-                sensors.audio_bands = audio_sampler.sample(sensors.music.is_some());
-            }
 
             let fullscreen_throttled = settings.throttle_on_fullscreen && fullscreen_active;
             let playing = !paused && !screen_off && media.is_animated() && !fullscreen_throttled;
             let clock_fading = !screen_off
                 && !fullscreen_throttled
-                && (has_visualizer
-                    || theme.layers.iter().any(|layer| {
-                        matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
-                            || matches!(layer, Layer::AnalogClock { .. })
-                    }));
+                && theme.layers.iter().any(|layer| {
+                    matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
+                        || matches!(layer, Layer::AnalogClock { .. })
+                });
             let should_advance = playing && !bg_reloaded && tick_start >= next_frame;
             if should_advance || frame_step != 0 {
                 let delta = if frame_step != 0 { frame_step } else { 1 };

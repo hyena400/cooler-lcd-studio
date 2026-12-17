@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLocale } from "../lib/i18n";
 import { reshapeSensorWidget, ringFontSize } from '../lib/layerBounds';
-import { downloadGifBackground, refreshWirelessBatteries, searchGifs } from '../lib/ipc';
+import {
+  downloadGifBackground,
+  refreshWirelessBatteries,
+  searchGifs,
+  searchWeatherCities,
+  type CitySuggestion,
+} from '../lib/ipc';
 import {
   AlertTriangle,
   Image as ImageIcon,
@@ -15,7 +21,6 @@ import {
   BACKGROUND_LAYER_ID,
   CLOCK_SENSOR_ID,
   SENSOR_SHAPES,
-  type AudioVisStyle,
   type ContrastReport,
   type GifResult,
   type Layer,
@@ -24,6 +29,15 @@ import {
   type SensorShape,
   type Theme,
 } from '../types';
+
+const THEME_PALETTES = [
+  { name: 'Crimson', primary: '#FF2E54', secondary: '#FF8C42', light: '#F8FAFC' },
+  { name: 'Violet', primary: '#9B7BFF', secondary: '#7AD3FF', light: '#F8FAFC' },
+  { name: 'Cyber Neon', primary: '#00F5D4', secondary: '#FF3EA5', light: '#FFE66D' },
+  { name: 'Arctic Ice', primary: '#7AD3FF', secondary: '#A5F3FC', light: '#F8FAFC' },
+  { name: 'Emerald', primary: '#5EE3A8', secondary: '#38BDF8', light: '#F8FAFC' },
+  { name: 'Amber Carbon', primary: '#FFB020', secondary: '#FF6B35', light: '#F4EFE6' },
+] as const;
 
 const SWATCHES = [
   { name: 'Кость', hex: '#F4EFE6' },
@@ -113,6 +127,31 @@ export function Inspector({
   const [gifBusy, setGifBusy] = useState(false);
   const [gifError, setGifError] = useState<string | null>(null);
   const [scanningBatteries, setScanningBatteries] = useState(false);
+  const [citySuggestions, setCitySuggestions] = useState<CitySuggestion[]>([]);
+  const [cityMenuOpen, setCityMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!cityMenuOpen) return;
+    const q = weatherCity.trim();
+    if (q.length < 2) {
+      setCitySuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void searchWeatherCities(q)
+        .then((list) => {
+          if (!cancelled) setCitySuggestions(list);
+        })
+        .catch(() => {
+          if (!cancelled) setCitySuggestions([]);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [weatherCity, cityMenuOpen]);
 
   const isBgSelected = selectedLayerId === BACKGROUND_LAYER_ID;
   const isMediaBackground = theme.background.kind !== 'solid';
@@ -129,9 +168,15 @@ export function Inspector({
     'sensor_id' in selectedLayer &&
     selectedLayer.sensor_id.startsWith('battery.');
 
+  const isWeatherWidget =
+    selectedLayer != null &&
+    'sensor_id' in selectedLayer &&
+    selectedLayer.sensor_id === 'weather.temp';
+
   const isRegularSensor =
     selectedLayer != null &&
     !isBatteryWidget &&
+    !isWeatherWidget &&
     (selectedLayer.kind === 'ring_gauge' ||
       selectedLayer.kind === 'bar_gauge' ||
       selectedLayer.kind === 'sparkline' ||
@@ -253,6 +298,7 @@ export function Inspector({
     (r) =>
       r.category !== 'ai' &&
       r.id !== CLOCK_SENSOR_ID &&
+      r.id !== 'weather.temp' &&
       !r.id.startsWith('battery.'),
   );
   const batterySensors = sensors.readings.filter((r) => r.id.startsWith('battery.'));
@@ -261,20 +307,7 @@ export function Inspector({
     if (scanningBatteries) return;
     setScanningBatteries(true);
     try {
-      const found = await refreshWirelessBatteries();
-      if (
-        found.length > 0 &&
-        selectedLayer &&
-        'sensor_id' in selectedLayer &&
-        selectedLayer.sensor_id.startsWith('battery.') &&
-        !found.some((b) => b.id === selectedLayer.sensor_id)
-      ) {
-        onUpdateLayer({
-          ...selectedLayer,
-          sensor_id: found[0].id,
-          ...('label' in selectedLayer ? { label: found[0].name } : {}),
-        } as Layer);
-      }
+      await refreshWirelessBatteries();
     } finally {
       setScanningBatteries(false);
     }
@@ -352,6 +385,14 @@ export function Inspector({
                     <Search size={13} />
                   </button>
                 </div>
+                {gifBusy && (
+                  <div className="gif-loading-row">
+                    <span>{t("Загрузка GIF…")}</span>
+                    <div className="gif-progress-track" aria-hidden="true">
+                      <div className="gif-progress-bar" />
+                    </div>
+                  </div>
+                )}
                 {gifError && (
                   <p className="quota-note" style={{ color: 'var(--danger)', marginTop: 4 }}>
                     {gifError}
@@ -361,10 +402,12 @@ export function Inspector({
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(3, 1fr)',
-                      gap: 6,
-                      marginTop: 6,
-                      maxHeight: 180,
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gridAutoRows: '86px',
+                      gap: 8,
+                      marginTop: 8,
+                      padding: 2,
+                      maxHeight: 280,
                       overflowY: 'auto',
                     }}
                   >
@@ -377,17 +420,20 @@ export function Inspector({
                         onClick={() => void handlePickGif(gif.gif_url)}
                         style={{
                           padding: 0,
-                          border: '1px solid var(--border-card)',
-                          borderRadius: 6,
+                          width: '100%',
+                          height: '86px',
+                          border: '1px solid var(--border-control)',
+                          borderRadius: 8,
                           overflow: 'hidden',
-                          background: '#000',
-                          cursor: 'pointer',
-                          aspectRatio: '4 / 3',
+                          background: '#0d0f14',
+                          cursor: gifBusy ? 'wait' : 'pointer',
+                          display: 'block',
                         }}
                       >
                         <img
                           src={gif.preview_url}
                           alt={gif.title}
+                          loading="lazy"
                           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
                       </button>
@@ -467,6 +513,52 @@ export function Inspector({
                   </button>
                 </>
               )}
+            </section>
+
+            <section className="card">
+              <div className="card-header">
+                <h3 className="card-title">{t("Цветовая гамма темы")}</h3>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                {THEME_PALETTES.map((pal) => (
+                  <button
+                    key={pal.name}
+                    type="button"
+                    className="btn"
+                    style={{ justifyContent: 'space-between', padding: '6px 8px', fontSize: 11.5 }}
+                    onClick={() => {
+                      const nextLayers = theme.layers.map((layer) => {
+                        if ('sensor_id' in layer) {
+                          if (layer.sensor_id === CLOCK_SENSOR_ID || layer.sensor_id === 'weather.temp') {
+                            return { ...layer, color: pal.light };
+                          }
+                          if (layer.sensor_id.startsWith('gpu.')) {
+                            return { ...layer, color: pal.secondary };
+                          }
+                          if (!layer.sensor_id.startsWith('battery.')) {
+                            return { ...layer, color: pal.primary };
+                          }
+                          return layer;
+                        }
+                        if (layer.kind === 'analog_clock') {
+                          return { ...layer, color: pal.light, accent_color: pal.primary };
+                        }
+                        if (layer.kind === 'text' || layer.kind === 'music') {
+                          return { ...layer, color: pal.light };
+                        }
+                        return layer;
+                      });
+                      onUpdateTheme({ layers: nextLayers });
+                    }}
+                  >
+                    <span>{pal.name}</span>
+                    <span style={{ display: 'inline-flex', gap: 3 }}>
+                      <span style={{ width: 9, height: 9, borderRadius: 99, background: pal.primary }} />
+                      <span style={{ width: 9, height: 9, borderRadius: 99, background: pal.secondary }} />
+                    </span>
+                  </button>
+                ))}
+              </div>
             </section>
 
             <section className="card">
@@ -766,11 +858,19 @@ export function Inspector({
                               ...selectedLayer,
                               sensor_id: nextId,
                               ...('label' in selectedLayer && reading
-                                ? { label: reading.name.replace(/^🔋\s*/, '') }
+                                ? { label: reading.name.replace(/^(?:🔋|🖱️?|⌨️?|🎧|🎮)\s*/, '') }
                                 : {}),
                             } as Layer);
                           }}
                         >
+                          {!batterySensors.some((r) => r.id === selectedLayer.sensor_id) && (
+                            <option value={selectedLayer.sensor_id}>
+                              {('label' in selectedLayer && selectedLayer.label
+                                ? selectedLayer.label
+                                : selectedLayer.sensor_id)}{' '}
+                              ({t("отключено")})
+                            </option>
+                          )}
                           {batterySensors.map((r) => (
                             <option key={r.id} value={r.id}>
                               {r.name} ({r.display_text ?? `${r.value.toFixed(0)}%`})
@@ -825,8 +925,142 @@ export function Inspector({
                     )}
 
                     <p className="quota-note" style={{ margin: 0 }}>
-                      {t("Заряд обновляется автоматически раз в 10 минут, чтобы не сажать батарею.")}
+                      {t("Заряд и статус зарядки обновляются автоматически раз в минуту (поддерживаются Bluetooth, XInput и 2.4 ГГц донглы).")}
                     </p>
+                  </section>
+                )}
+
+                {isWeatherWidget && 'sensor_id' in selectedLayer && (
+                  <section className="card">
+                    <div className="card-header">
+                      <h3 className="card-title">{t("Погода")}</h3>
+                    </div>
+
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Город для виджета Погоды")}</span>
+                      </div>
+                      <div className="city-autocomplete">
+                        <input
+                          className="input"
+                          value={weatherCity}
+                          placeholder={t("Начните вводить город…")}
+                          onFocus={() => setCityMenuOpen(true)}
+                          onBlur={() => window.setTimeout(() => setCityMenuOpen(false), 160)}
+                          onChange={(e) => {
+                            setCityMenuOpen(true);
+                            onChangeWeatherCity(e.target.value);
+                          }}
+                        />
+                        {cityMenuOpen && citySuggestions.length > 0 && (
+                          <div className="city-suggestions" role="listbox">
+                            {citySuggestions.map((c, idx) => {
+                              const region = [c.admin1, c.country].filter(Boolean).join(', ');
+                              return (
+                                <button
+                                  key={`${c.name}-${region}-${idx}`}
+                                  type="button"
+                                  className="city-suggestion-item"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    onChangeWeatherCity(c.name);
+                                    setCitySuggestions([]);
+                                    setCityMenuOpen(false);
+                                  }}
+                                >
+                                  <span className="city-suggestion-name">{c.name}</span>
+                                  {region && <span className="city-suggestion-sub">{region}</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <p className="quota-note" style={{ margin: 0 }}>
+                        {t("Обновляется автоматически каждые 15 минут (Open-Meteo).")}
+                      </p>
+                    </div>
+
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          className="input"
+                          value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
+                          placeholder={t("Пусто — без подписи")}
+                          onChange={(e) =>
+                            onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
+                          }
+                        />
+                        {'label' in selectedLayer && selectedLayer.label && (
+                          <button
+                            type="button"
+                            className="btn btn-icon"
+                            title={t("Убрать текст")}
+                            onClick={() =>
+                              onUpdateLayer({ ...selectedLayer, label: '' } as Layer)
+                            }
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Вид погоды")}</span>
+                      </div>
+                      <div className="segmented">
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'sensor_value' && !selectedLayer.backdrop ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer({
+                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
+                              backdrop: false,
+                            })
+                          }
+                        >
+                          {t("Строка")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'sensor_value' && selectedLayer.backdrop ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer({
+                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
+                              backdrop: true,
+                            })
+                          }
+                        >
+                          {t("Карточка")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'ring_gauge' ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer(reshapeSensorWidget(selectedLayer, 'circle', ''))
+                          }
+                        >
+                          {t("Кольцо")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedLayer.kind === 'sensor_value' && (
+                      <div className="toggle-row">
+                        <span>{t("Показывать единицы (°C, %, Вт)")}</span>
+                        <Toggle
+                          checked={selectedLayer.show_unit}
+                          onChange={(checked) =>
+                            onUpdateLayer({ ...selectedLayer, show_unit: checked })
+                          }
+                        />
+                      </div>
+                    )}
                   </section>
                 )}
 
@@ -908,6 +1142,47 @@ export function Inspector({
                       </div>
                     )}
 
+                    <div className="field">
+                      <div className="field-label">
+                        <span>{t("Вид погоды")}</span>
+                      </div>
+                      <div className="segmented">
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'sensor_value' && !selectedLayer.backdrop ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer({
+                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
+                              backdrop: false,
+                            })
+                          }
+                        >
+                          {t("Строка")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'sensor_value' && selectedLayer.backdrop ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer({
+                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
+                              backdrop: true,
+                            })
+                          }
+                        >
+                          {t("Карточка")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${selectedLayer.kind === 'ring_gauge' ? 'active' : ''}`}
+                          onClick={() =>
+                            onUpdateLayer(reshapeSensorWidget(selectedLayer, 'circle', ''))
+                          }
+                        >
+                          {t("Кольцо")}
+                        </button>
+                      </div>
+                    </div>
+
                     {selectedLayer.kind === 'sensor_value' && (
                       <div className="toggle-row">
                         <span>{t("Показывать единицы (°C, %, Вт)")}</span>
@@ -950,7 +1225,62 @@ export function Inspector({
                   selectedLayer.sensor_id === CLOCK_SENSOR_ID && (
                     <section className="card">
                       <div className="card-header">
-                        <h3 className="card-title">{t("Цифровые часы")}</h3>
+                        <h3 className="card-title">{t("Часы")}</h3>
+                      </div>
+                      <div className="segmented">
+                        <button type="button" className="btn active">
+                          {t("Цифровые")}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() =>
+                            onUpdateLayer({
+                              kind: 'analog_clock',
+                              id: selectedLayer.id,
+                              x: selectedLayer.x,
+                              y: selectedLayer.y,
+                              radius: 44,
+                              color: selectedLayer.color,
+                              accent_color: '#7AD3FF',
+                              show_seconds: selectedLayer.clock_show_seconds !== false,
+                              show_ticks: true,
+                              show_digital: false,
+                              backdrop: selectedLayer.backdrop,
+                              backdrop_color: selectedLayer.backdrop_color,
+                              backdrop_opacity: selectedLayer.backdrop_opacity,
+                              rotation: selectedLayer.rotation,
+                              locked: selectedLayer.locked,
+                            })
+                          }
+                        >
+                          {t("Стрелки")}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() =>
+                            onUpdateLayer({
+                              kind: 'analog_clock',
+                              id: selectedLayer.id,
+                              x: selectedLayer.x,
+                              y: selectedLayer.y,
+                              radius: 46,
+                              color: selectedLayer.color,
+                              accent_color: '#7AD3FF',
+                              show_seconds: selectedLayer.clock_show_seconds !== false,
+                              show_ticks: true,
+                              show_digital: true,
+                              backdrop: selectedLayer.backdrop,
+                              backdrop_color: selectedLayer.backdrop_color,
+                              backdrop_opacity: selectedLayer.backdrop_opacity,
+                              rotation: selectedLayer.rotation,
+                              locked: selectedLayer.locked,
+                            })
+                          }
+                        >
+                          {t("Гибрид")}
+                        </button>
                       </div>
                       <div className="toggle-row">
                         <span>{t("Показывать секунды")}</span>
@@ -978,7 +1308,52 @@ export function Inspector({
                 {selectedLayer.kind === 'analog_clock' && (
                   <section className="card">
                     <div className="card-header">
-                      <h3 className="card-title">{t("Стрелочные часы")}</h3>
+                      <h3 className="card-title">{t("Часы")}</h3>
+                    </div>
+                    <div className="segmented">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          onUpdateLayer({
+                            kind: 'sensor_value',
+                            id: selectedLayer.id,
+                            sensor_id: CLOCK_SENSOR_ID,
+                            label: '',
+                            x: selectedLayer.x,
+                            y: selectedLayer.y,
+                            font_size: 28,
+                            font_family: 'segoe_ui',
+                            font_weight: 700,
+                            color: selectedLayer.color,
+                            label_color: '#B4BDD0',
+                            show_unit: false,
+                            decimals: 0,
+                            clock_show_seconds: selectedLayer.show_seconds !== false,
+                            backdrop: Boolean(selectedLayer.backdrop),
+                            backdrop_color: selectedLayer.backdrop_color,
+                            backdrop_opacity: selectedLayer.backdrop_opacity,
+                            rotation: selectedLayer.rotation,
+                            locked: selectedLayer.locked,
+                          })
+                        }
+                      >
+                        {t("Цифровые")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${!selectedLayer.show_digital ? 'active' : ''}`}
+                        onClick={() => onUpdateLayer({ ...selectedLayer, show_digital: false })}
+                      >
+                        {t("Стрелки")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${selectedLayer.show_digital ? 'active' : ''}`}
+                        onClick={() => onUpdateLayer({ ...selectedLayer, show_digital: true })}
+                      >
+                        {t("Гибрид")}
+                      </button>
                     </div>
                     <div className="toggle-row">
                       <span>{t("Показывать секундную стрелку")}</span>
@@ -995,52 +1370,6 @@ export function Inspector({
                         checked={selectedLayer.show_ticks !== false}
                         onChange={(checked) =>
                           onUpdateLayer({ ...selectedLayer, show_ticks: checked })
-                        }
-                      />
-                    </div>
-                  </section>
-                )}
-
-                {selectedLayer.kind === 'audio_visualizer' && (
-                  <section className="card">
-                    <div className="card-header">
-                      <h3 className="card-title">{t("Эквалайзер под музыку")}</h3>
-                    </div>
-                    <p className="quota-note">
-                      {t("Автоматически двигается в такт любому звуку на компьютере — Яндекс Музыке, YouTube, играм.")}
-                    </p>
-                    <div className="field">
-                      <div className="field-label">
-                        <span>{t("Сколько полосок")}</span>
-                        <span className="field-value tabular">{selectedLayer.bars ?? 16}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={6}
-                        max={16}
-                        value={selectedLayer.bars ?? 16}
-                        onChange={(e) =>
-                          onUpdateLayer({ ...selectedLayer, bars: Number(e.target.value) })
-                        }
-                      />
-                    </div>
-                    <div className="field">
-                      <div className="field-label">
-                        <span>{t("Чувствительность к звуку")}</span>
-                        <span className="field-value tabular">
-                          {Math.round((selectedLayer.sensitivity ?? 1) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={30}
-                        max={250}
-                        value={Math.round((selectedLayer.sensitivity ?? 1) * 100)}
-                        onChange={(e) =>
-                          onUpdateLayer({
-                            ...selectedLayer,
-                            sensitivity: Number(e.target.value) / 100,
-                          })
                         }
                       />
                     </div>
@@ -1133,32 +1462,6 @@ export function Inspector({
                           type="button"
                           className={`btn ${(quotaLayer.quota_shape ?? 'card') === shape ? 'active' : ''}`}
                           onClick={() => onUpdateLayer({ ...quotaLayer, quota_shape: shape })}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                )}
-
-                {selectedLayer.kind === 'audio_visualizer' && (
-                  <section className="card">
-                    <div className="card-header">
-                      <h3 className="card-title">{t("Вид эквалайзера")}</h3>
-                    </div>
-                    <div className="segmented">
-                      {(
-                        [
-                          ['bars', t("Столбики")],
-                          ['mirror', t("Зеркально")],
-                          ['ring', t("Кольцо")],
-                        ] as [AudioVisStyle, string][]
-                      ).map(([style, label]) => (
-                        <button
-                          key={style}
-                          type="button"
-                          className={`btn ${(selectedLayer.style ?? 'bars') === style ? 'active' : ''}`}
-                          onClick={() => onUpdateLayer({ ...selectedLayer, style })}
                         >
                           {label}
                         </button>

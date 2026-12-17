@@ -11,26 +11,117 @@
 //!   - Sony DualSense / DualShock 4 (`0x054C`)
 //!   - Compx / CX52850 / Nordic 2.4 GHz mice (`0x3554`, `0x25A7`, `0x373B`, `0x41E4`)
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(60); // 1 min so charger plug-in updates quickly
+const POLL_INTERVAL: Duration = Duration::from_secs(15); // 15s so charger plug-in updates quickly
+const MAX_MISSED_POLLS: u8 = 3; // Require 3 consecutive misses (~45s) before hiding a device
+
+#[derive(Debug, Clone)]
+struct CachedBattery {
+    battery: WirelessBattery,
+    missed: u8,
+}
+
+static SCAN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SHARED_BATTERIES: OnceLock<Mutex<Vec<CachedBattery>>> = OnceLock::new();
+
+fn scan_lock() -> &'static Mutex<()> {
+    SCAN_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn shared_batteries() -> &'static Mutex<Vec<CachedBattery>> {
+    SHARED_BATTERIES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn current_cached_batteries() -> Vec<WirelessBattery> {
+    shared_batteries()
+        .lock()
+        .map(|list| list.iter().map(|c| c.battery.clone()).collect())
+        .unwrap_or_default()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WirelessBattery {
     pub id: String,
     pub name: String,
+    pub kind: String,
     pub percent: f32,
     pub charging: bool,
     pub source: String,
 }
 
+pub fn device_emoji(kind: &str) -> &'static str {
+    match kind {
+        "mouse" => "🖱️",
+        "keyboard" => "⌨️",
+        "headset" => "🎧",
+        "gamepad" => "🎮",
+        _ => "🔋",
+    }
+}
+
+pub fn classify_device_kind(vid: u16, pid: u16, name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if vid == 0x054C
+        || lower.contains("gamepad")
+        || lower.contains("controller")
+        || lower.contains("xbox")
+        || lower.contains("dualsense")
+        || lower.contains("dualshock")
+        || lower.contains("геймпад")
+    {
+        return "gamepad";
+    }
+    if (vid == 0x3837 && matches!(pid, 0x6011 | 0x6013 | 0x6044 | 0x6045))
+        || lower.contains("headset")
+        || lower.contains("headphone")
+        || lower.contains("arctis")
+        || lower.contains("barracuda")
+        || lower.contains("airpods")
+        || lower.contains("buds")
+        || lower.contains("pods")
+        || lower.contains("mchose x9")
+        || lower.contains("наушн")
+    {
+        return "headset";
+    }
+    if (vid == 0x41E4 && pid == 0x2001)
+        || (vid == 0x3837 && pid == 0x3033)
+        || lower.contains("keyboard")
+        || lower.contains("kbd")
+        || lower.contains("f75")
+        || lower.contains("f87")
+        || lower.contains("f99")
+        || lower.contains("k99")
+        || lower.contains("g75")
+        || lower.contains("клавиатур")
+    {
+        return "keyboard";
+    }
+    if (vid == 0x3837
+        && matches!(
+            pid,
+            0x1014 | 0x1015 | 0x1016 | 0x1018 | 0x102C | 0x102D | 0x4028 | 0x4033
+        ))
+        || lower.contains("mouse")
+        || lower.contains("superlight")
+        || lower.contains("viper")
+        || lower.contains("deathadder")
+        || lower.contains("g502")
+        || lower.contains("a7 ")
+        || lower.contains("мыш")
+    {
+        return "mouse";
+    }
+    "device"
+}
+
 pub struct WirelessBatteryMonitor {
     last_poll: Option<Instant>,
     inflight: Arc<std::sync::atomic::AtomicBool>,
-    latest: Arc<Mutex<Vec<WirelessBattery>>>,
 }
 
 impl Default for WirelessBatteryMonitor {
@@ -44,7 +135,6 @@ impl WirelessBatteryMonitor {
         Self {
             last_poll: None,
             inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            latest: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -52,10 +142,10 @@ impl WirelessBatteryMonitor {
         self.last_poll = None;
     }
 
-    /// Returns cached wireless device batteries; triggers a background refresh at most once every 10 minutes.
+    /// Returns cached wireless device batteries; triggers a background refresh at most once per POLL_INTERVAL.
     pub fn sample(&mut self, active: bool) -> Vec<WirelessBattery> {
         if !active {
-            return self.latest.lock().map(|v| v.clone()).unwrap_or_default();
+            return current_cached_batteries();
         }
 
         let due = self.last_poll.map_or(true, |t| t.elapsed() >= POLL_INTERVAL);
@@ -72,38 +162,81 @@ impl WirelessBatteryMonitor {
         {
             self.last_poll = Some(Instant::now());
             let inflight = Arc::clone(&self.inflight);
-            let latest = Arc::clone(&self.latest);
             let _ = std::thread::Builder::new()
                 .name("wireless-battery-poll".into())
                 .spawn(move || {
-                    let devices = scan_all_wireless_batteries();
-                    if let Ok(mut slot) = latest.lock() {
-                        *slot = devices;
-                    }
+                    let _ = scan_all_wireless_batteries();
                     inflight.store(false, std::sync::atomic::Ordering::SeqCst);
                 });
         }
 
-        self.latest.lock().map(|v| v.clone()).unwrap_or_default()
+        current_cached_batteries()
     }
 }
 
 pub fn scan_all_wireless_batteries() -> Vec<WirelessBattery> {
+    let _guard = scan_lock().lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(windows)]
-    {
+    let fresh: Vec<WirelessBattery> = {
         let mut results = Vec::new();
+        results.extend(win::read_hid_dongle_batteries());
         results.extend(win::read_xinput_gamepads());
         results.extend(win::read_bluetooth_batteries());
-        results.extend(win::read_hid_dongle_batteries());
 
-        let mut seen = std::collections::HashSet::new();
-        results.retain(|item| seen.insert(item.id.clone()));
-        results
-    }
+        let mut by_id: std::collections::HashMap<String, WirelessBattery> =
+            std::collections::HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for item in results {
+            if let Some(existing) = by_id.get_mut(&item.id) {
+                if item.charging && !existing.charging {
+                    *existing = item;
+                }
+            } else {
+                order.push(item.id.clone());
+                by_id.insert(item.id.clone(), item);
+            }
+        }
+        order
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect()
+    };
     #[cfg(not(windows))]
-    {
-        Vec::new()
+    let fresh: Vec<WirelessBattery> = Vec::new();
+
+    if let Ok(mut slot) = shared_batteries().lock() {
+        let mut merged: Vec<CachedBattery> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        // Update existing devices in stable order; keep transient misses up to MAX_MISSED_POLLS
+        for prev in slot.iter() {
+            if let Some(updated) = fresh.iter().find(|f| f.id == prev.battery.id) {
+                seen.insert(updated.id.clone());
+                merged.push(CachedBattery {
+                    battery: updated.clone(),
+                    missed: 0,
+                });
+            } else if prev.missed + 1 < MAX_MISSED_POLLS {
+                seen.insert(prev.battery.id.clone());
+                merged.push(CachedBattery {
+                    battery: prev.battery.clone(),
+                    missed: prev.missed + 1,
+                });
+            }
+        }
+        // Append any newly discovered devices
+        for item in &fresh {
+            if seen.insert(item.id.clone()) {
+                merged.push(CachedBattery {
+                    battery: item.clone(),
+                    missed: 0,
+                });
+            }
+        }
+        *slot = merged;
+        return slot.iter().map(|c| c.battery.clone()).collect();
     }
+    fresh
 }
 
 fn slugify(raw: &str) -> String {
@@ -204,6 +337,7 @@ mod win {
                         out.push(WirelessBattery {
                             id: format!("battery.gamepad_{}", idx + 1),
                             name: format!("Геймпад #{}", idx + 1),
+                            kind: "gamepad".into(),
                             percent: pct,
                             charging: false,
                             source: "XInput / Dongle".into(),
@@ -270,12 +404,16 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         }
         let list: Vec<RawBt> = serde_json::from_str(trimmed).unwrap_or_default();
         list.into_iter()
-            .map(|b| WirelessBattery {
-                id: format!("battery.bt_{}", slugify(&b.name)),
-                name: b.name,
-                percent: b.pct.clamp(0.0, 100.0),
-                charging: false,
-                source: "Bluetooth".into(),
+            .map(|b| {
+                let kind = super::classify_device_kind(0, 0, &b.name).to_string();
+                WirelessBattery {
+                    id: format!("battery.bt_{}", slugify(&b.name)),
+                    name: b.name,
+                    kind,
+                    percent: b.pct.clamp(0.0, 100.0),
+                    charging: false,
+                    source: "Bluetooth".into(),
+                }
             })
             .collect()
     }
@@ -610,7 +748,14 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                     ) && !found_vid_pid.contains(&(vid, pid))
                     {
                         if let Some(caps) = get_hid_caps(handle) {
-                            let product = read_product_name(handle)
+                            // Skip standard keyboard/mouse/consumer interfaces for vendor-page protocols
+                            if vid != 0x054C && caps.usage_page < 0xFF00 {
+                                CloseHandle(handle);
+                                continue;
+                            }
+                            let product_opt = read_product_name(handle);
+                            let product = product_opt
+                                .clone()
                                 .unwrap_or_else(|| format!("USB {vid:04X}:{pid:04X}"));
                             let battery = match vid {
                                 0x3837 => query_mchose_battery(handle, pid, &caps),
@@ -624,12 +769,31 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                             };
                             if let Some((pct, charging)) = battery {
                                 found_vid_pid.insert((vid, pid));
+                                let kind = super::classify_device_kind(vid, pid, &product).to_string();
+                                let id = if vid == 0x3837 && matches!(pid, 0x6044 | 0x6045) {
+                                    "battery.dev_mchose_x9".into()
+                                } else if product_opt.is_some() {
+                                    format!("battery.dev_{}", slugify(&product))
+                                } else {
+                                    format!("battery.usb_{vid:04x}_{pid:04x}")
+                                };
+                                let display_name = if vid == 0x3837 && matches!(pid, 0x6044 | 0x6045)
+                                {
+                                    "MCHOSE X9".into()
+                                } else {
+                                    product
+                                };
                                 results.push(WirelessBattery {
-                                    id: format!("battery.usb_{vid:04x}_{pid:04x}"),
-                                    name: product,
+                                    id,
+                                    name: display_name,
+                                    kind,
                                     percent: pct.clamp(0.0, 100.0),
                                     charging,
-                                    source: "2.4 GHz Dongle".into(),
+                                    source: if charging {
+                                        "USB / Charging".into()
+                                    } else {
+                                        "2.4 GHz Dongle".into()
+                                    },
                                 });
                             }
                         }
@@ -676,8 +840,8 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
             return None;
         }
 
-        // 0) MCHOSE X9 Headset (3837:6045 on usage_page 0xFF90, 64-byte report 0x55)
-        if pid == 0x6045 && caps.usage_page == 0xFF90 && out_len == 64 && in_len == 64 {
+        // 0) MCHOSE X9 Headset (3837:6045 dongle & 3837:6044 wired USB on usage_page 0xFF90, 64-byte report 0x55)
+        if caps.usage_page == 0xFF90 && out_len == 64 && in_len == 64 {
             HidD_FlushQueue(handle);
             let mut req = vec![0u8; 64];
             req[0] = 0x55;
@@ -689,7 +853,7 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                     let n = hid_read_timeout(handle, &mut resp, 350);
                     if n == 64 && resp != req && resp[0] == 0x55 && resp[1] == 0x65 {
                         let pct = resp[2];
-                        let charging = resp[3] == 3;
+                        let charging = pid == 0x6044 || resp[3] == 3;
                         if (1..=100).contains(&pct) {
                             return Some((pct as f32, charging));
                         }
@@ -777,7 +941,7 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         query_compx_or_glw_battery(handle, caps)
     }
 
-    /// Compx / GLW wireless keyboards & mice (VID 0x41E4, 0x3554, 0x25A7, 0x373B, 0x3837:3033).
+    /// Compx / GLW / Aula wireless keyboards & mice (VID 0x41E4, 0x3554, 0x25A7, 0x373B, 0x3837:3033).
     unsafe fn query_compx_or_glw_battery(
         handle: *mut c_void,
         caps: &HidpCaps,
@@ -785,6 +949,30 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         let out_len = caps.output_report_byte_length as usize;
         let in_len = caps.input_report_byte_length as usize;
         let feat_len = caps.feature_report_byte_length as usize;
+
+        // 0) Aula / MCHOSE 2.4G Keyboard (e.g. 41E4:2001 on usage_page 0xFF02, 20-byte Report 0x13)
+        if caps.usage_page == 0xFF02 && out_len == 20 && in_len == 20 {
+            HidD_FlushQueue(handle);
+            let mut req = [0u8; 20];
+            req[0] = 0x13;
+            req[1] = 0x4A;
+            req[19] = req[0].wrapping_add(req[1]);
+            if hid_write_timeout(handle, &req, 250) {
+                let mut resp = [0u8; 20];
+                for _ in 0..6 {
+                    let n = hid_read_timeout(handle, &mut resp, 300);
+                    if n == 20 && resp[0] == 0x13 && resp[1] == 0x4A {
+                        let pct = resp[5];
+                        let charging = resp[6] == 0x10;
+                        if (1..=100).contains(&pct) {
+                            return Some((pct as f32, charging));
+                        }
+                    } else if n == 0 {
+                        break;
+                    }
+                }
+            }
+        }
 
         if out_len == 65 && in_len == 65 {
             HidD_FlushQueue(handle);

@@ -3,7 +3,7 @@ export type BackgroundSource =
   | { kind: 'media'; path: string }
   | { kind: 'trcc_zt'; path: string };
 
-export type GaugeStyle = 'horseshoe' | 'circle' | 'semi';
+export type GaugeStyle = 'horseshoe' | 'circle' | 'semi' | 'segmented' | 'minimal_ring';
 export type AudioVisStyle = 'bars' | 'mirror' | 'ring';
 export type SensorShape = 'value' | 'bar' | 'sparkline' | GaugeStyle;
 
@@ -12,6 +12,8 @@ export const SENSOR_SHAPES = [
   ['circle', 'Круг'],
   ['horseshoe', 'Подкова'],
   ['semi', 'Полукруг'],
+  ['segmented', 'Сегменты'],
+  ['minimal_ring', 'Тонкое кольцо'],
   ['bar', 'Полоска'],
   ['sparkline', 'График'],
 ] as const satisfies readonly (readonly [SensorShape, string])[];
@@ -166,6 +168,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       accent_color?: string | null;
       show_seconds?: boolean;
       show_ticks?: boolean;
+      show_digital?: boolean;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;

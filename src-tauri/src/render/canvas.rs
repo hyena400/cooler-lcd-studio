@@ -672,8 +672,10 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
         } => {
             let edge = radius + thickness * 0.5;
             let end_y = match style {
-                GaugeStyle::Circle => *radius,
-                GaugeStyle::Horseshoe => radius * HORSESHOE_START.to_radians().sin(),
+                GaugeStyle::Circle | GaugeStyle::MinimalRing => *radius,
+                GaugeStyle::Horseshoe | GaugeStyle::Segmented => {
+                    radius * HORSESHOE_START.to_radians().sin()
+                }
                 GaugeStyle::Semi => 0.0,
             };
             let value_bottom = if *show_percent {
@@ -786,20 +788,39 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
                 return (-edge, offset - edge, edge * 2.0, edge * 2.0);
             }
             let bar = sensor_id.starts_with("ai.") && *quota_shape == QuotaShape::Bar;
+            let hw_kind = widget_icon_kind(sensors, sensor_id);
             let weather_extra = if sensor_id == "weather.temp" && sensors.weather_code.is_some() {
                 let icon_size = (*font_size * 0.95).clamp(16.0, 64.0);
                 icon_size + (icon_size * 0.25).clamp(4.0, 14.0)
+            } else if sensor_id.starts_with("battery.") || hw_kind != "device" {
+                let icon_size = (*font_size * 0.92).clamp(16.0, 48.0);
+                let is_charging = sensor_id.starts_with("battery.") && text.contains('⚡');
+                let bolt = if is_charging { icon_size * 0.65 } else { 0.0 };
+                icon_size + bolt + (icon_size * 0.3).clamp(4.0, 12.0)
             } else {
                 0.0
             };
             let label_y = *font_size * 0.62 * direction;
-            if !bar && !has_backdrop(layer) && weather_extra == 0.0 {
+            if !bar && !has_backdrop(layer) {
                 let value_bounds = load_font(font_family, *font_weight)
                     .and_then(|font| centered_text_bounds(&text, &font, *font_size, 0.0));
-                let label_bounds = load_font(font_family, 400)
-                    .and_then(|font| centered_text_bounds(label, &font, label_size, label_y));
-                if let Some(bounds) = text_footprint(value_bounds.into_iter().chain(label_bounds)) {
-                    return bounds;
+                let label_bounds = if label.is_empty() {
+                    None
+                } else {
+                    load_font(font_family, 400)
+                        .and_then(|font| centered_text_bounds(label, &font, label_size, label_y))
+                };
+                if let Some((bx, by, bw, bh)) =
+                    text_footprint(value_bounds.into_iter().chain(label_bounds))
+                {
+                    if weather_extra > 0.0 {
+                        let icon_half = (*font_size * 0.45).clamp(8.0, 32.0);
+                        let top = by.min(-icon_half);
+                        let bottom = (by + bh).max(icon_half);
+                        let total_w = bw + weather_extra;
+                        return (-total_w * 0.5, top, total_w, bottom - top);
+                    }
+                    return (bx, by, bw, bh);
                 }
             }
             let w = (if bar {
@@ -807,12 +828,13 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
             } else {
                 card_w
             }) + weather_extra;
-            let top = (offset - card_h * 0.5)
-                .min(-h * 0.5 - 1.0)
-                .min(label_y - label_h * 0.5 - 1.0);
-            let bottom = (offset + card_h * 0.5 + if bar { stroke + 10.0 } else { 0.0 })
-                .max(h * 0.5 + 1.0)
-                .max(label_y + label_h * 0.5 + 1.0);
+            let mut top = (offset - card_h * 0.5).min(-h * 0.5 - 1.0);
+            let mut bottom =
+                (offset + card_h * 0.5 + if bar { stroke + 10.0 } else { 0.0 }).max(h * 0.5 + 1.0);
+            if !label.is_empty() {
+                top = top.min(label_y - label_h * 0.5 - 1.0);
+                bottom = bottom.max(label_y + label_h * 0.5 + 1.0);
+            }
             (-w * 0.5, top, w, bottom - top)
         }
         Layer::Music {
@@ -992,6 +1014,32 @@ fn resolve_thermo_color<'a>(
     if reading.category == crate::sensors::SensorCategory::Ai {
         return normal;
     }
+    if sensor_id.starts_with("battery.") {
+        let charging = reading
+            .display_text
+            .as_deref()
+            .is_some_and(|t| t.contains('⚡'));
+        return if charging || reading.value > 20.0 {
+            "#5EE3A8"
+        } else {
+            "#FF4D58"
+        };
+    }
+    if sensor_id == "weather.temp" {
+        if thermo_color {
+            let v = reading.value;
+            return if v <= 0.0 {
+                "#7AD3FF"
+            } else if v <= 15.0 {
+                "#A5F3FC"
+            } else if v <= 26.0 {
+                "#5EE3A8"
+            } else {
+                "#FFB020"
+            };
+        }
+        return normal;
+    }
     if thermo_color {
         let v = reading.value;
         return if v >= 85.0 {
@@ -1019,9 +1067,11 @@ fn layer_is_visible(layer: &Layer, sensors: &SensorSnapshot) -> bool {
         | Layer::RingGauge { sensor_id, .. }
         | Layer::BarGauge { sensor_id, .. }
         | Layer::Sparkline { sensor_id, .. } => {
-            !sensor_id.starts_with("ai.") || sensors.get(sensor_id).is_some()
+            (!sensor_id.starts_with("ai.") && !sensor_id.starts_with("battery."))
+                || sensors.get(sensor_id).is_some()
         }
-        Layer::Text { .. } | Layer::AudioVisualizer { .. } | Layer::AnalogClock { .. } => true,
+        Layer::Text { .. } | Layer::AnalogClock { .. } => true,
+        Layer::AudioVisualizer { .. } => false,
         Layer::Music { .. } => sensors.music.is_some(),
     }
 }
@@ -1347,36 +1397,91 @@ fn draw_layer_content(
 
             draw_backdrop(pixmap);
 
-            let (start_deg, sweep_deg) = match style {
-                GaugeStyle::Circle => (-90.0f32, 360.0f32),
-                GaugeStyle::Horseshoe => (145.0f32, 250.0f32), // open-bottom horseshoe arc
-                GaugeStyle::Semi => (180.0f32, 180.0f32),      // top semicircle
-            };
-
-            draw_arc(
-                pixmap,
-                *x,
-                *y,
-                *radius,
-                *thickness,
-                start_deg,
-                start_deg + sweep_deg,
-                track_color,
-            );
-            if pct > 0.005 {
-                draw_arc(
-                    pixmap,
-                    *x,
-                    *y,
-                    *radius,
-                    *thickness,
-                    start_deg,
-                    start_deg + sweep_deg * pct,
-                    active_color,
-                );
+            match style {
+                GaugeStyle::Segmented => {
+                    let segments = 16usize;
+                    let start_deg = 145.0f32;
+                    let total_sweep = 250.0f32;
+                    let gap_deg = 3.5f32;
+                    let seg_sweep = (total_sweep - gap_deg * (segments - 1) as f32) / segments as f32;
+                    let lit = (pct * segments as f32).round() as usize;
+                    for i in 0..segments {
+                        let a0 = start_deg + i as f32 * (seg_sweep + gap_deg);
+                        let col = if i < lit && pct > 0.005 {
+                            active_color
+                        } else {
+                            track_color
+                        };
+                        draw_arc(pixmap, *x, *y, *radius, *thickness, a0, a0 + seg_sweep, col);
+                    }
+                }
+                GaugeStyle::MinimalRing => {
+                    let thin = (*thickness * 0.48).clamp(2.0, 4.5);
+                    draw_arc(pixmap, *x, *y, *radius, thin, -90.0, 270.0, track_color);
+                    if pct > 0.005 {
+                        draw_arc(
+                            pixmap,
+                            *x,
+                            *y,
+                            *radius,
+                            thin,
+                            -90.0,
+                            -90.0 + 360.0 * pct,
+                            active_color,
+                        );
+                    }
+                    let tick_paint = paint_from_hex("#FFFFFF55");
+                    let tick_stroke = Stroke {
+                        width: 1.4,
+                        line_cap: LineCap::Round,
+                        ..Stroke::default()
+                    };
+                    for i in 0..12 {
+                        let a = (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                        let r0 = *radius + thin * 0.65;
+                        let r1 = r0 + if i % 3 == 0 { 4.5 } else { 2.5 };
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(*x + a.cos() * r0, *y + a.sin() * r0);
+                        pb.line_to(*x + a.cos() * r1, *y + a.sin() * r1);
+                        if let Some(p) = pb.finish() {
+                            pixmap.stroke_path(&p, &tick_paint, &tick_stroke, Transform::identity(), None);
+                        }
+                    }
+                }
+                _ => {
+                    let (start_deg, sweep_deg) = match style {
+                        GaugeStyle::Circle => (-90.0f32, 360.0f32),
+                        GaugeStyle::Horseshoe => (145.0f32, 250.0f32),
+                        GaugeStyle::Semi => (180.0f32, 180.0f32),
+                        _ => (145.0f32, 250.0f32),
+                    };
+                    draw_arc(
+                        pixmap,
+                        *x,
+                        *y,
+                        *radius,
+                        *thickness,
+                        start_deg,
+                        start_deg + sweep_deg,
+                        track_color,
+                    );
+                    if pct > 0.005 {
+                        draw_arc(
+                            pixmap,
+                            *x,
+                            *y,
+                            *radius,
+                            *thickness,
+                            start_deg,
+                            start_deg + sweep_deg * pct,
+                            active_color,
+                        );
+                    }
+                }
             }
             if let Some(reading) = sensors.get(sensor_id).filter(|_| *show_percent) {
-                let is_charging = sensor_id.starts_with("battery.")
+                let is_battery = sensor_id.starts_with("battery.");
+                let is_charging = is_battery
                     && reading
                         .display_text
                         .as_deref()
@@ -1391,44 +1496,97 @@ fn draw_layer_content(
                 };
                 let inner = (*radius - *thickness * 0.5).max(0.0);
                 let size = ring_font_size(*radius, *thickness, *font_size);
-                draw_text_centered(
-                    pixmap,
-                    &text,
-                    *x,
-                    *y,
-                    size,
-                    font_family,
-                    font_weight.unwrap_or(700),
-                    if is_charging { "#5EE3A8" } else { color },
-                );
-                if sensor_id.starts_with("battery.") {
-                    draw_battery_status_icon(
+                let dev_kind = widget_icon_kind(sensors, sensor_id);
+                let has_dev_icon = dev_kind != "device";
+
+                if has_dev_icon {
+                    let icon_size = (inner * 0.46).clamp(9.0, 22.0);
+                    let raw_value_size = size.min((inner * 0.68).max(9.0));
+                    let chord_w = (inner * 1.56).max(12.0);
+                    let (tw, _) = layer_text_size(
+                        &text,
+                        font_family,
+                        font_weight.unwrap_or(700),
+                        raw_value_size,
+                    );
+                    let value_size = if tw > chord_w {
+                        (raw_value_size * (chord_w / tw)).max(8.0)
+                    } else {
+                        raw_value_size
+                    };
+                    let icon_y = *y - inner * 0.36;
+                    let text_y = *y + inner * 0.22;
+                    draw_device_kind_icon(
                         pixmap,
                         *x,
-                        *y + size * 0.72,
-                        (inner * 0.34).clamp(10.0, 22.0),
-                        pct,
-                        is_charging,
+                        icon_y,
+                        icon_size,
+                        dev_kind,
+                        active_color,
                     );
-                }
-
-                let caption = label.trim();
-                if !caption.is_empty() {
-                    let preferred = (inner * 0.33).clamp(8.0, 24.0);
-                    let (width, _) =
-                        layer_text_size(caption, font_family, font_weight.unwrap_or(600), preferred);
-                    let caption_size = preferred * (inner * 1.5 / width).min(1.0);
-                    if caption_size >= 8.0 {
-                        draw_text_centered(
+                    draw_text_centered(
+                        pixmap,
+                        &text,
+                        *x,
+                        text_y,
+                        value_size,
+                        font_family,
+                        font_weight.unwrap_or(700),
+                        if is_charging { "#5EE3A8" } else { color },
+                    );
+                    if is_charging {
+                        draw_battery_status_icon(
                             pixmap,
-                            caption,
                             *x,
-                            *y - size * 0.68,
-                            caption_size,
+                            *y + inner * 0.80,
+                            (inner * 0.38).clamp(8.0, 18.0),
+                            pct,
+                            true,
+                        );
+                    }
+                } else {
+                    draw_text_centered(
+                        pixmap,
+                        &text,
+                        *x,
+                        *y,
+                        size,
+                        font_family,
+                        font_weight.unwrap_or(700),
+                        if is_charging { "#5EE3A8" } else { color },
+                    );
+                    if is_charging {
+                        draw_battery_status_icon(
+                            pixmap,
+                            *x,
+                            *y + size * 0.72,
+                            (inner * 0.34).clamp(10.0, 22.0),
+                            pct,
+                            true,
+                        );
+                    }
+                    let caption = label.trim();
+                    if !caption.is_empty() {
+                        let preferred = (inner * 0.33).clamp(8.0, 24.0);
+                        let (width, _) = layer_text_size(
+                            caption,
                             font_family,
                             font_weight.unwrap_or(600),
-                            "#E4EBFA",
+                            preferred,
                         );
+                        let caption_size = preferred * (inner * 1.5 / width).min(1.0);
+                        if caption_size >= 8.0 {
+                            draw_text_centered(
+                                pixmap,
+                                caption,
+                                *x,
+                                *y - size * 0.68,
+                                caption_size,
+                                font_family,
+                                font_weight.unwrap_or(600),
+                                "#E4EBFA",
+                            );
+                        }
                     }
                 }
             }
@@ -1823,6 +1981,7 @@ fn draw_layer_content(
                 let weather_icon_code = (sensor_id == "weather.temp")
                     .then_some(sensors.weather_code)
                     .flatten();
+                let hw_kind = widget_icon_kind(sensors, sensor_id);
                 let text_x = if let Some(code) = weather_icon_code {
                     let icon_size = (*font_size * 0.95).clamp(16.0, 64.0);
                     let gap = (icon_size * 0.25).clamp(4.0, 14.0);
@@ -1834,14 +1993,49 @@ fn draw_layer_content(
                         .as_secs_f32();
                     draw_animated_weather_icon(pixmap, icon_cx, *y, icon_size, code, elapsed);
                     *x + total_w * 0.5 - tw * 0.5
-                } else if is_battery {
-                    let icon_size = (*font_size * 0.85).clamp(14.0, 44.0);
-                    let gap = (icon_size * 0.3).clamp(4.0, 12.0);
-                    let total_w = icon_size + gap + tw;
-                    let icon_cx = *x - total_w * 0.5 + icon_size * 0.5;
+                } else if is_battery || hw_kind != "device" {
+                    let kind = hw_kind;
+                    let icon_size = (*font_size * 0.92).clamp(16.0, 48.0);
+                    let gap = (icon_size * 0.28).clamp(4.0, 12.0);
                     let pct = (sensors.value_of(sensor_id).unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
-                    draw_battery_status_icon(pixmap, icon_cx, *y, icon_size, pct, is_charging);
-                    *x + total_w * 0.5 - tw * 0.5
+                    let tint = if is_battery {
+                        if is_charging || pct > 0.20 {
+                            "#5EE3A8"
+                        } else {
+                            "#FF4D58"
+                        }
+                    } else {
+                        active_color
+                    };
+                    if kind != "device" {
+                        let bolt_w = if is_charging { icon_size * 0.6 } else { 0.0 };
+                        let total_w = icon_size + bolt_w + gap + tw;
+                        let start_x = *x - total_w * 0.5;
+                        draw_device_kind_icon(
+                            pixmap,
+                            start_x + icon_size * 0.5,
+                            *y,
+                            icon_size,
+                            kind,
+                            tint,
+                        );
+                        if is_charging {
+                            draw_battery_status_icon(
+                                pixmap,
+                                start_x + icon_size + bolt_w * 0.5,
+                                *y,
+                                icon_size * 0.72,
+                                pct,
+                                true,
+                            );
+                        }
+                        *x + total_w * 0.5 - tw * 0.5
+                    } else {
+                        let total_w = icon_size + gap + tw;
+                        let icon_cx = *x - total_w * 0.5 + icon_size * 0.5;
+                        draw_battery_status_icon(pixmap, icon_cx, *y, icon_size, pct, is_charging);
+                        *x + total_w * 0.5 - tw * 0.5
+                    }
                 } else {
                     *x
                 };
@@ -2130,6 +2324,7 @@ fn draw_layer_content(
             accent_color,
             show_seconds,
             show_ticks,
+            show_digital,
             ..
         } => {
             draw_backdrop(pixmap);
@@ -2187,6 +2382,20 @@ fn draw_layer_content(
             if *show_seconds {
                 draw_hand(pixmap, secs / 60.0, r * 0.80, 1.8, accent);
             }
+            if *show_digital {
+                let dig = format!("{:02}:{:02}", (total_secs / 3600) % 24, (total_secs / 60) % 60);
+                let dig_size = (r * 0.30).clamp(9.0, 18.0);
+                draw_text_centered(
+                    pixmap,
+                    &dig,
+                    *x,
+                    *y + r * 0.44,
+                    dig_size,
+                    "segoe_ui",
+                    700,
+                    accent,
+                );
+            }
             if let Some(dot) = PathBuilder::from_circle(*x, *y, (r * 0.065).clamp(2.5, 6.0)) {
                 let paint = paint_from_hex(accent);
                 pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
@@ -2195,74 +2404,351 @@ fn draw_layer_content(
     }
 }
 
+fn widget_icon_kind(sensors: &SensorSnapshot, sensor_id: &str) -> &'static str {
+    if sensor_id.starts_with("battery.") {
+        return battery_device_kind(sensors, sensor_id);
+    }
+    if sensor_id.starts_with("cpu.") {
+        return "cpu";
+    }
+    if sensor_id.starts_with("gpu.") {
+        return "gpu";
+    }
+    if sensor_id.starts_with("ram.") {
+        return "ram";
+    }
+    if sensor_id.starts_with("disk.") {
+        return "disk";
+    }
+    if sensor_id == "net.down" {
+        return "net_down";
+    }
+    if sensor_id == "net.up" {
+        return "net_up";
+    }
+    "device"
+}
+
+fn battery_device_kind(sensors: &SensorSnapshot, sensor_id: &str) -> &'static str {
+    if let Some(reading) = sensors.get(sensor_id) {
+        if reading.name.starts_with('🖱') {
+            return "mouse";
+        }
+        if reading.name.starts_with('⌨') {
+            return "keyboard";
+        }
+        if reading.name.starts_with('🎧') {
+            return "headset";
+        }
+        if reading.name.starts_with('🎮') {
+            return "gamepad";
+        }
+        let kind = crate::sensors::battery::classify_device_kind(0, 0, &reading.name);
+        if kind != "device" {
+            return kind;
+        }
+    }
+    if sensor_id.contains("gamepad") {
+        "gamepad"
+    } else if sensor_id.contains("3837_6045") || sensor_id.contains("3837_601") {
+        "headset"
+    } else if sensor_id.contains("41e4_2001") || sensor_id.contains("3837_3033") {
+        "keyboard"
+    } else if sensor_id.contains("3837_101") || sensor_id.contains("3837_102") {
+        "mouse"
+    } else {
+        "device"
+    }
+}
+
+fn draw_device_kind_icon(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    kind: &str,
+    hex: &str,
+) {
+    let paint = paint_from_hex(hex);
+    let sw = (size * 0.095).clamp(1.4, 3.2);
+    let stroke = Stroke {
+        width: sw,
+        line_cap: LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    match kind {
+        "mouse" => {
+            // Vertical capsule mouse silhouette + scroll wheel
+            let mw = size * 0.58;
+            let mh = size * 0.88;
+            let mx = cx - mw * 0.5;
+            let my = cy - mh * 0.5;
+            if let Some(body) = rounded_rect_path(mx, my, mw, mh, mw * 0.48) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            // Scroll wheel pill at top center
+            fill_rounded_rect(
+                pixmap,
+                cx - sw * 0.55,
+                my + mh * 0.17,
+                sw * 1.1,
+                mh * 0.22,
+                sw * 0.55,
+                hex,
+            );
+        }
+        "keyboard" => {
+            // Wide keyboard body + 2 rows of keys + spacebar
+            let kw = size * 0.98;
+            let kh = size * 0.62;
+            let kx = cx - kw * 0.5;
+            let ky = cy - kh * 0.5;
+            if let Some(body) = rounded_rect_path(kx, ky, kw, kh, kh * 0.18) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            let key_w = (kw * 0.12).max(2.0);
+            let key_h = (kh * 0.16).max(2.0);
+            let pad_x = kw * 0.14;
+            let step_x = (kw - pad_x * 2.0 - key_w) / 3.0;
+            for row in 0..2 {
+                let ry = ky + kh * (0.20 + row as f32 * 0.24);
+                for col in 0..4 {
+                    fill_rounded_rect(
+                        pixmap,
+                        kx + pad_x + col as f32 * step_x,
+                        ry,
+                        key_w,
+                        key_h,
+                        1.0,
+                        hex,
+                    );
+                }
+            }
+            // Spacebar
+            fill_rounded_rect(
+                pixmap,
+                cx - kw * 0.26,
+                ky + kh * 0.69,
+                kw * 0.52,
+                key_h,
+                1.0,
+                hex,
+            );
+        }
+        "headset" => {
+            // Semicircle headband arc + two earcup pills
+            let r = size * 0.36;
+            let arc_cy = cy + size * 0.04;
+            let mut pb = PathBuilder::new();
+            let steps = 20;
+            for i in 0..=steps {
+                let a = std::f32::consts::PI + (i as f32 / steps as f32) * std::f32::consts::PI;
+                let px = cx + a.cos() * r;
+                let py = arc_cy + a.sin() * r;
+                if i == 0 {
+                    pb.move_to(px, py);
+                } else {
+                    pb.line_to(px, py);
+                }
+            }
+            if let Some(arc) = pb.finish() {
+                pixmap.stroke_path(&arc, &paint, &stroke, Transform::identity(), None);
+            }
+            let cup_w = (size * 0.22).max(3.0);
+            let cup_h = (size * 0.38).max(5.0);
+            fill_rounded_rect(
+                pixmap,
+                cx - r - cup_w * 0.38,
+                arc_cy - cup_h * 0.18,
+                cup_w,
+                cup_h,
+                cup_w * 0.45,
+                hex,
+            );
+            fill_rounded_rect(
+                pixmap,
+                cx + r - cup_w * 0.62,
+                arc_cy - cup_h * 0.18,
+                cup_w,
+                cup_h,
+                cup_w * 0.45,
+                hex,
+            );
+        }
+        "gamepad" => {
+            // Gamepad outline + D-pad + 2 action buttons
+            let gw = size * 0.96;
+            let gh = size * 0.58;
+            let gx = cx - gw * 0.5;
+            let gy = cy - gh * 0.5;
+            if let Some(body) = rounded_rect_path(gx, gy, gw, gh, gh * 0.46) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            // Left D-pad cross
+            let dcx = gx + gw * 0.28;
+            let dcy = cy;
+            let arm = (size * 0.11).max(2.0);
+            let thick = (sw * 0.9).max(1.5);
+            fill_rounded_rect(pixmap, dcx - arm, dcy - thick * 0.5, arm * 2.0, thick, 1.0, hex);
+            fill_rounded_rect(pixmap, dcx - thick * 0.5, dcy - arm, thick, arm * 2.0, 1.0, hex);
+            // Right two action dots
+            let dot_r = (size * 0.065).max(1.5);
+            for (dx, dy) in [(0.68, -0.10), (0.78, 0.10)] {
+                if let Some(dot) = PathBuilder::from_circle(gx + gw * dx, cy + gh * dy, dot_r) {
+                    pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+        "cpu" => {
+            // Microchip square + inner die + 3 pins on each side
+            let die = size * 0.58;
+            let dx = cx - die * 0.5;
+            let dy = cy - die * 0.5;
+            if let Some(body) = rounded_rect_path(dx, dy, die, die, die * 0.16) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            let core = die * 0.44;
+            fill_rounded_rect(pixmap, cx - core * 0.5, cy - core * 0.5, core, core, core * 0.2, hex);
+            let pin_len = size * 0.14;
+            for i in -1..=1 {
+                let off = i as f32 * (die * 0.28);
+                let mut pb = PathBuilder::new();
+                // Top & bottom pins
+                pb.move_to(cx + off, dy - pin_len);
+                pb.line_to(cx + off, dy);
+                pb.move_to(cx + off, dy + die);
+                pb.line_to(cx + off, dy + die + pin_len);
+                // Left & right pins
+                pb.move_to(dx - pin_len, cy + off);
+                pb.line_to(dx, cy + off);
+                pb.move_to(dx + die, cy + off);
+                pb.line_to(dx + die + pin_len, cy + off);
+                if let Some(path) = pb.finish() {
+                    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                }
+            }
+        }
+        "gpu" => {
+            // Graphics card shroud + dual fan rings + PCIe edge tab
+            let gw = size * 0.96;
+            let gh = size * 0.54;
+            let gx = cx - gw * 0.5;
+            let gy = cy - gh * 0.54;
+            if let Some(body) = rounded_rect_path(gx, gy, gw, gh, gh * 0.18) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            let fan_r = gh * 0.28;
+            for fx in [cx - gw * 0.21, cx + gw * 0.21] {
+                if let Some(ring) = PathBuilder::from_circle(fx, gy + gh * 0.5, fan_r) {
+                    pixmap.stroke_path(&ring, &paint, &stroke, Transform::identity(), None);
+                }
+                if let Some(hub) = PathBuilder::from_circle(fx, gy + gh * 0.5, (fan_r * 0.35).max(1.2)) {
+                    pixmap.fill_path(&hub, &paint, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+            // Bottom PCIe connector bar
+            fill_rounded_rect(
+                pixmap,
+                gx + gw * 0.16,
+                gy + gh + sw * 0.5,
+                gw * 0.52,
+                (sw * 1.1).max(1.8),
+                1.0,
+                hex,
+            );
+        }
+        "ram" => {
+            // Memory DIMM stick + 3 chips + bottom contacts
+            let rw = size * 0.94;
+            let rh = size * 0.48;
+            let rx = cx - rw * 0.5;
+            let ry = cy - rh * 0.5;
+            if let Some(body) = rounded_rect_path(rx, ry, rw, rh, rh * 0.16) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            let chip_w = rw * 0.16;
+            let chip_h = rh * 0.52;
+            for i in -1..=1 {
+                fill_rounded_rect(
+                    pixmap,
+                    cx + i as f32 * (rw * 0.26) - chip_w * 0.5,
+                    cy - chip_h * 0.5,
+                    chip_w,
+                    chip_h,
+                    1.0,
+                    hex,
+                );
+            }
+        }
+        "disk" => {
+            // Rounded drive chassis + status LED dot + slot line
+            let dw = size * 0.72;
+            let dh = size * 0.84;
+            let dx = cx - dw * 0.5;
+            let dy = cy - dh * 0.5;
+            if let Some(body) = rounded_rect_path(dx, dy, dw, dh, dw * 0.18) {
+                pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
+            }
+            if let Some(platter) = PathBuilder::from_circle(cx, dy + dh * 0.42, dw * 0.24) {
+                pixmap.stroke_path(&platter, &paint, &stroke, Transform::identity(), None);
+            }
+            fill_rounded_rect(
+                pixmap,
+                dx + dw * 0.22,
+                dy + dh * 0.76,
+                dw * 0.56,
+                (sw * 0.9).max(1.5),
+                1.0,
+                hex,
+            );
+        }
+        "net_down" | "net_up" => {
+            // Crisp vertical arrow (down or up)
+            let dir = if kind == "net_down" { 1.0 } else { -1.0 };
+            let h = size * 0.36;
+            let w = size * 0.28;
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx, cy - h * dir);
+            pb.line_to(cx, cy + h * dir);
+            pb.move_to(cx - w, cy + (h * 0.22) * dir);
+            pb.line_to(cx, cy + h * dir);
+            pb.line_to(cx + w, cy + (h * 0.22) * dir);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn draw_battery_status_icon(
     pixmap: &mut Pixmap,
     cx: f32,
     cy: f32,
     size: f32,
-    pct: f32,
+    _pct: f32,
     charging: bool,
 ) {
-    if charging {
-        // Crisp yellow lightning bolt icon when charging
-        let h = size * 0.95;
-        let w = size * 0.62;
-        let mut pb = PathBuilder::new();
-        pb.move_to(cx + w * 0.12, cy - h * 0.5);
-        pb.line_to(cx - w * 0.42, cy + h * 0.06);
-        pb.line_to(cx - w * 0.02, cy + h * 0.06);
-        pb.line_to(cx - w * 0.14, cy + h * 0.5);
-        pb.line_to(cx + w * 0.42, cy - h * 0.06);
-        pb.line_to(cx + w * 0.02, cy - h * 0.06);
-        pb.close();
-        if let Some(path) = pb.finish() {
-            let paint = paint_from_hex("#FACC15");
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
-        }
+    if !charging {
         return;
     }
-
-    // Crisp horizontal battery silhouette with fill bar
-    let bw = size * 1.05;
-    let bh = size * 0.56;
-    let bx = cx - bw * 0.5;
-    let by = cy - bh * 0.5;
-    if let Some(outline) = rounded_rect_path(bx, by, bw, bh, bh * 0.22) {
-        let paint = paint_from_hex("#CBD5E1");
-        let stroke = Stroke {
-            width: (size * 0.09).clamp(1.2, 2.5),
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&outline, &paint, &stroke, Transform::identity(), None);
+    // Crisp yellow lightning bolt icon when charging
+    let h = size * 0.95;
+    let w = size * 0.62;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + w * 0.12, cy - h * 0.5);
+    pb.line_to(cx - w * 0.42, cy + h * 0.06);
+    pb.line_to(cx - w * 0.02, cy + h * 0.06);
+    pb.line_to(cx - w * 0.14, cy + h * 0.5);
+    pb.line_to(cx + w * 0.42, cy - h * 0.06);
+    pb.line_to(cx + w * 0.02, cy - h * 0.06);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let paint = paint_from_hex("#FACC15");
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
-    // Positive terminal nub
-    fill_rounded_rect(
-        pixmap,
-        bx + bw + 1.0,
-        cy - bh * 0.22,
-        (size * 0.14).clamp(2.0, 4.0),
-        bh * 0.44,
-        1.0,
-        "#CBD5E1",
-    );
-    let fill_color = if pct >= 0.5 {
-        "#5EE3A8"
-    } else if pct >= 0.2 {
-        "#FFB020"
-    } else {
-        "#FF4D58"
-    };
-    let pad = (size * 0.14).clamp(2.0, 4.0);
-    let inner_w = ((bw - pad * 2.0) * pct.clamp(0.08, 1.0)).max(2.0);
-    fill_rounded_rect(
-        pixmap,
-        bx + pad,
-        by + pad,
-        inner_w,
-        (bh - pad * 2.0).max(2.0),
-        1.5,
-        fill_color,
-    );
 }
 
 fn draw_animated_weather_icon(

@@ -313,18 +313,6 @@ export function SettingsModal({
                 </div>
               </>
             )}
-
-            <div className="field">
-              <div className="field-label">
-                <span>{t("Город для виджета Погоды")}</span>
-              </div>
-              <input
-                className="input"
-                placeholder={t("Например: Москва или London")}
-                value={settings.weather_city ?? ''}
-                onChange={(e) => onSave({ ...settings, weather_city: e.target.value })}
-              />
-            </div>
           </div>
         </section>
 

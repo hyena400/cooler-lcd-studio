@@ -1,4 +1,4 @@
-//! Wireless peripheral battery monitor (polls every 10 minutes to avoid draining device batteries):
+//! Wireless peripheral battery monitor (USB every 5 seconds, Bluetooth every minute):
 //! - Universal Bluetooth (BLE & Classic) via Windows PnP `DEVPKEY_Bluetooth_Battery`
 //! - Universal XInput / Xbox Wireless Adapter gamepads via `xinput1_4.dll` (`XInputGetBatteryInformation`)
 //! - 2.4 GHz USB HID dongles via native Windows HID (`HidP_GetCaps` + `OVERLAPPED` `WriteFile`/`ReadFile`):
@@ -14,19 +14,74 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(15); // 15s so charger plug-in updates quickly
-const MAX_MISSED_POLLS: u8 = 3; // Require 3 consecutive misses (~45s) before hiding a device
+const POLL_INTERVAL: Duration = Duration::from_secs(5); // 5s fast USB HID poll so charger plug-in updates almost immediately
+const BT_POLL_INTERVAL: Duration = Duration::from_secs(60); // Bluetooth PowerShell runs on its own background thread every 60s
+
+fn max_missed_polls_for(kind: &str) -> u16 {
+    match kind {
+        // Keyboards frequently enter 2.4 GHz RF sleep while watching video / gaming on mouse
+        "keyboard" => 120, // ~10 minutes of continuous silence before hiding
+        "headset" => 3,    // ~15s
+        _ => 4,            // ~20s for mice/gamepads
+    }
+}
 
 #[derive(Debug, Clone)]
 struct CachedBattery {
     battery: WirelessBattery,
-    missed: u8,
+    missed: u16,
 }
 
 static SCAN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static SHARED_BATTERIES: OnceLock<Mutex<Vec<CachedBattery>>> = OnceLock::new();
+static BT_CACHE: OnceLock<Mutex<(Option<Instant>, Vec<WirelessBattery>)>> = OnceLock::new();
+static BT_INFLIGHT: OnceLock<Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
+
+fn bt_cache() -> &'static Mutex<(Option<Instant>, Vec<WirelessBattery>)> {
+    BT_CACHE.get_or_init(|| Mutex::new((None, Vec::new())))
+}
+
+fn bt_inflight() -> &'static Arc<std::sync::atomic::AtomicBool> {
+    BT_INFLIGHT.get_or_init(|| Arc::new(std::sync::atomic::AtomicBool::new(false)))
+}
+
+fn keyboard_cache_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(
+        std::path::PathBuf::from(base)
+            .join("com.thermalright.lcd.controller")
+            .join("wireless_kbd_cache.json"),
+    )
+}
+
+fn load_keyboard_cache() -> Vec<WirelessBattery> {
+    let Some(path) = keyboard_cache_path() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<WirelessBattery>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_keyboard_cache(batteries: &[WirelessBattery]) {
+    let kbds: Vec<&WirelessBattery> = batteries.iter().filter(|b| b.kind == "keyboard").collect();
+    if kbds.is_empty() {
+        return;
+    }
+    if let Some(path) = keyboard_cache_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(&kbds) {
+            if std::fs::read_to_string(&path).ok().as_ref() != Some(&json) {
+                let _ = std::fs::write(path, json);
+            }
+        }
+    }
+}
 
 fn scan_lock() -> &'static Mutex<()> {
     SCAN_LOCK.get_or_init(|| Mutex::new(()))
@@ -43,7 +98,7 @@ fn current_cached_batteries() -> Vec<WirelessBattery> {
         .unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirelessBattery {
     pub id: String,
     pub name: String,
@@ -119,6 +174,14 @@ pub fn classify_device_kind(vid: u16, pid: u16, name: &str) -> &'static str {
     "device"
 }
 
+// Captured by the worker closure, including on thread creation failure or panic.
+struct PollGuard(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub struct WirelessBatteryMonitor {
     last_poll: Option<Instant>,
     inflight: Arc<std::sync::atomic::AtomicBool>,
@@ -148,7 +211,7 @@ impl WirelessBatteryMonitor {
             return current_cached_batteries();
         }
 
-        let due = self.last_poll.map_or(true, |t| t.elapsed() >= POLL_INTERVAL);
+        let due = self.last_poll.is_none_or(|t| t.elapsed() >= POLL_INTERVAL);
         if due
             && self
                 .inflight
@@ -161,12 +224,12 @@ impl WirelessBatteryMonitor {
                 .is_ok()
         {
             self.last_poll = Some(Instant::now());
-            let inflight = Arc::clone(&self.inflight);
+            let guard = PollGuard(Arc::clone(&self.inflight));
             let _ = std::thread::Builder::new()
                 .name("wireless-battery-poll".into())
                 .spawn(move || {
                     let _ = scan_all_wireless_batteries();
-                    inflight.store(false, std::sync::atomic::Ordering::SeqCst);
+                    drop(guard);
                 });
         }
 
@@ -179,9 +242,78 @@ pub fn scan_all_wireless_batteries() -> Vec<WirelessBattery> {
     #[cfg(windows)]
     let fresh: Vec<WirelessBattery> = {
         let mut results = Vec::new();
-        results.extend(win::read_hid_dongle_batteries());
+        let (hid_items, present_kbd_ids) = win::read_hid_dongle_batteries();
+        results.extend(hid_items.iter().cloned());
         results.extend(win::read_xinput_gamepads());
-        results.extend(win::read_bluetooth_batteries());
+
+        // If a known keyboard USB dongle is physically plugged in right now but didn't answer yet
+        // (e.g. deep 2.4 GHz RF sleep at startup), seed it immediately from the last-known keyboard cache.
+        static SEEDED: OnceLock<()> = OnceLock::new();
+        if !present_kbd_ids.is_empty() && SEEDED.set(()).is_ok() {
+            let already_have_kbd =
+                |id: &str, list: &[WirelessBattery]| list.iter().any(|b| b.id == id);
+            let cached_kbds = load_keyboard_cache();
+            for kbd in cached_kbds {
+                if present_kbd_ids.contains(&kbd.id) && !already_have_kbd(&kbd.id, &results) {
+                    results.push(WirelessBattery {
+                        charging: false,
+                        ..kbd
+                    });
+                }
+            }
+        }
+
+        save_keyboard_cache(&hid_items);
+
+        // Kick off slow Bluetooth PowerShell scan asynchronously so it NEVER blocks USB HID startup!
+        let bt_items = if let Ok(guard) = bt_cache().lock() {
+            let due = guard.0.is_none_or(|t| t.elapsed() >= BT_POLL_INTERVAL);
+            let cached = guard.1.clone();
+            drop(guard);
+            if due
+                && bt_inflight()
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                    )
+                    .is_ok()
+            {
+                let guard = PollGuard(Arc::clone(bt_inflight()));
+                let _ = std::thread::Builder::new()
+                    .name("bt-battery-poll".into())
+                    .spawn(move || {
+                        let fresh_bt = win::read_bluetooth_batteries();
+                        if let Ok(mut g) = bt_cache().lock() {
+                            g.0 = Some(Instant::now());
+                            g.1 = fresh_bt.clone();
+                        }
+                        if !fresh_bt.is_empty() {
+                            if let Ok(mut slot) = shared_batteries().lock() {
+                                for item in fresh_bt {
+                                    if let Some(existing) =
+                                        slot.iter_mut().find(|c| c.battery.id == item.id)
+                                    {
+                                        existing.battery = item;
+                                        existing.missed = 0;
+                                    } else {
+                                        slot.push(CachedBattery {
+                                            battery: item,
+                                            missed: 0,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        drop(guard);
+                    });
+            }
+            cached
+        } else {
+            Vec::new()
+        };
+        results.extend(bt_items);
 
         let mut by_id: std::collections::HashMap<String, WirelessBattery> =
             std::collections::HashMap::new();
@@ -216,7 +348,7 @@ pub fn scan_all_wireless_batteries() -> Vec<WirelessBattery> {
                     battery: updated.clone(),
                     missed: 0,
                 });
-            } else if prev.missed + 1 < MAX_MISSED_POLLS {
+            } else if prev.missed + 1 < max_missed_polls_for(&prev.battery.kind) {
                 seen.insert(prev.battery.id.clone());
                 merged.push(CachedBattery {
                     battery: prev.battery.clone(),
@@ -314,9 +446,7 @@ mod win {
         }
 
         unsafe {
-            if let Some(sym) =
-                GetProcAddress(lib, c"XInputGetBatteryInformation".as_ptr().cast())
-            {
+            if let Some(sym) = GetProcAddress(lib, c"XInputGetBatteryInformation".as_ptr().cast()) {
                 let get_bat: FnXInputGetBatteryInformation = std::mem::transmute(sym);
                 for idx in 0..4u32 {
                     let mut info = XInputBatteryInfo {
@@ -584,7 +714,13 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
             h_event: ev,
         };
         let mut written = 0u32;
-        let ok = WriteFile(handle, data.as_ptr(), data.len() as u32, &mut written, &mut ov) != 0;
+        let ok = WriteFile(
+            handle,
+            data.as_ptr(),
+            data.len() as u32,
+            &mut written,
+            &mut ov,
+        ) != 0;
         let success = if ok {
             true
         } else if GetLastError() == ERROR_IO_PENDING {
@@ -592,13 +728,15 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                 GetOverlappedResult(handle, &mut ov, &mut written, 0) != 0
             } else {
                 CancelIoEx(handle, &mut ov);
+                // Cancellation is asynchronous. Keep the event, buffer and OVERLAPPED alive.
+                GetOverlappedResult(handle, &mut ov, &mut written, 1);
                 false
             }
         } else {
             false
         };
         CloseHandle(ev);
-        success
+        success && written as usize == data.len()
     }
 
     unsafe fn hid_read_timeout(handle: *mut c_void, buf: &mut [u8], timeout_ms: u32) -> usize {
@@ -614,7 +752,13 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
             h_event: ev,
         };
         let mut read = 0u32;
-        let ok = ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut read, &mut ov) != 0;
+        let ok = ReadFile(
+            handle,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            &mut read,
+            &mut ov,
+        ) != 0;
         let n = if ok {
             read as usize
         } else if GetLastError() == ERROR_IO_PENDING {
@@ -626,6 +770,8 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                 }
             } else {
                 CancelIoEx(handle, &mut ov);
+                // Cancellation is asynchronous. Keep the event, buffer and OVERLAPPED alive.
+                GetOverlappedResult(handle, &mut ov, &mut read, 1);
                 0
             }
         } else {
@@ -646,9 +792,11 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         ok.then_some(caps)
     }
 
-    pub fn read_hid_dongle_batteries() -> Vec<WirelessBattery> {
+    pub fn read_hid_dongle_batteries() -> (Vec<WirelessBattery>, std::collections::HashSet<String>)
+    {
         let mut results = Vec::new();
         let mut found_vid_pid = std::collections::HashSet::new();
+        let mut present_kbd_ids = std::collections::HashSet::new();
 
         unsafe {
             let mut hid_guid = Guid {
@@ -666,7 +814,7 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                 DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
             );
             if dev_info == INVALID_HANDLE || dev_info.is_null() {
-                return results;
+                return (results, present_kbd_ids);
             }
 
             let mut index = 0u32;
@@ -698,12 +846,16 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                     &mut req_size,
                     ptr::null_mut(),
                 );
-                if req_size < 8 || req_size > 4096 {
+                if !(8..=4096).contains(&req_size) {
                     continue;
                 }
 
                 let mut buf = vec![0u8; req_size as usize];
-                let cb_size: u32 = if std::mem::size_of::<usize>() == 8 { 8 } else { 6 };
+                let cb_size: u32 = if std::mem::size_of::<usize>() == 8 {
+                    8
+                } else {
+                    6
+                };
                 buf[0..4].copy_from_slice(&cb_size.to_le_bytes());
 
                 if SetupDiGetDeviceInterfaceDetailW(
@@ -744,7 +896,15 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
 
                     if matches!(
                         vid,
-                        0x3837 | 0x41E4 | 0x046D | 0x1532 | 0x054C | 0x1038 | 0x3554 | 0x25A7 | 0x373B
+                        0x3837
+                            | 0x41E4
+                            | 0x046D
+                            | 0x1532
+                            | 0x054C
+                            | 0x1038
+                            | 0x3554
+                            | 0x25A7
+                            | 0x373B
                     ) && !found_vid_pid.contains(&(vid, pid))
                     {
                         if let Some(caps) = get_hid_caps(handle) {
@@ -757,6 +917,14 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                             let product = product_opt
                                 .clone()
                                 .unwrap_or_else(|| format!("USB {vid:04X}:{pid:04X}"));
+                            if super::classify_device_kind(vid, pid, &product) == "keyboard" {
+                                let kbd_id = if product_opt.is_some() {
+                                    format!("battery.dev_{}", slugify(&product))
+                                } else {
+                                    format!("battery.usb_{vid:04x}_{pid:04x}")
+                                };
+                                present_kbd_ids.insert(kbd_id);
+                            }
                             let battery = match vid {
                                 0x3837 => query_mchose_battery(handle, pid, &caps),
                                 0x41E4 => query_compx_or_glw_battery(handle, &caps),
@@ -764,12 +932,15 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                                 0x046D => query_logitech_hidpp_battery(handle, &caps),
                                 0x054C => query_sony_dualsense_battery(handle),
                                 0x1038 => query_steelseries_battery(handle, &caps),
-                                0x3554 | 0x25A7 | 0x373B => query_compx_or_glw_battery(handle, &caps),
+                                0x3554 | 0x25A7 | 0x373B => {
+                                    query_compx_or_glw_battery(handle, &caps)
+                                }
                                 _ => None,
                             };
                             if let Some((pct, charging)) = battery {
                                 found_vid_pid.insert((vid, pid));
-                                let kind = super::classify_device_kind(vid, pid, &product).to_string();
+                                let kind =
+                                    super::classify_device_kind(vid, pid, &product).to_string();
                                 let id = if vid == 0x3837 && matches!(pid, 0x6044 | 0x6045) {
                                     "battery.dev_mchose_x9".into()
                                 } else if product_opt.is_some() {
@@ -777,12 +948,12 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                                 } else {
                                     format!("battery.usb_{vid:04x}_{pid:04x}")
                                 };
-                                let display_name = if vid == 0x3837 && matches!(pid, 0x6044 | 0x6045)
-                                {
-                                    "MCHOSE X9".into()
-                                } else {
-                                    product
-                                };
+                                let display_name =
+                                    if vid == 0x3837 && matches!(pid, 0x6044 | 0x6045) {
+                                        "MCHOSE X9".into()
+                                    } else {
+                                        product
+                                    };
                                 results.push(WirelessBattery {
                                     id,
                                     name: display_name,
@@ -806,17 +977,12 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
             SetupDiDestroyDeviceInfoList(dev_info);
         }
 
-        results
+        (results, present_kbd_ids)
     }
 
     unsafe fn read_product_name(handle: *mut c_void) -> Option<String> {
         let mut wide = [0u16; 128];
-        if HidD_GetProductString(
-            handle,
-            wide.as_mut_ptr().cast(),
-            (wide.len() * 2) as u32,
-        ) == 0
-        {
+        if HidD_GetProductString(handle, wide.as_mut_ptr().cast(), (wide.len() * 2) as u32) == 0 {
             return None;
         }
         let len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
@@ -834,14 +1000,21 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         pid: u16,
         caps: &HidpCaps,
     ) -> Option<(f32, bool)> {
+        // MCHOSE MagDock (3837:1012) is a passive magnetic charging dock with no battery telemetry
+        if pid == 0x1012 {
+            return None;
+        }
         let out_len = caps.output_report_byte_length as usize;
         let in_len = caps.input_report_byte_length as usize;
         if out_len < 16 || in_len < 16 {
             return None;
         }
 
-        // 0) MCHOSE X9 Headset (3837:6045 dongle & 3837:6044 wired USB on usage_page 0xFF90, 64-byte report 0x55)
-        if caps.usage_page == 0xFF90 && out_len == 64 && in_len == 64 {
+        // 0) MCHOSE X9 Headset (3837:6045 dongle & 3837:6044 wired USB ONLY speak on usage_page 0xFF90, 64-byte)
+        if matches!(pid, 0x6044 | 0x6045) {
+            if caps.usage_page != 0xFF90 || out_len != 64 || in_len != 64 {
+                return None;
+            }
             HidD_FlushQueue(handle);
             let mut req = vec![0u8; 64];
             req[0] = 0x55;
@@ -866,6 +1039,13 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
         }
 
         // 1) Modern MCHOSE Mouse/Keyboard protocol (Report 0x4D, cmd 0x0900) on vendor pages
+        let is_known_4d_mouse = matches!(
+            pid,
+            0x1014 | 0x1015 | 0x1016 | 0x1018 | 0x102C | 0x102D | 0x4028 | 0x4033
+        );
+        if is_known_4d_mouse && !matches!(caps.usage_page, 0xFF01 | 0xFF80) {
+            return None;
+        }
         if caps.usage_page >= 0xFF00 {
             HidD_FlushQueue(handle);
             let mut req = vec![0u8; out_len];
@@ -896,6 +1076,9 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
                         break;
                     }
                 }
+            }
+            if is_known_4d_mouse {
+                return None;
             }
         }
 
@@ -952,26 +1135,32 @@ if ($items.Count -eq 0) { Write-Output '[]' } else { ConvertTo-Json -InputObject
 
         // 0) Aula / MCHOSE 2.4G Keyboard (e.g. 41E4:2001 on usage_page 0xFF02, 20-byte Report 0x13)
         if caps.usage_page == 0xFF02 && out_len == 20 && in_len == 20 {
-            HidD_FlushQueue(handle);
             let mut req = [0u8; 20];
             req[0] = 0x13;
             req[1] = 0x4A;
             req[19] = req[0].wrapping_add(req[1]);
-            if hid_write_timeout(handle, &req, 250) {
-                let mut resp = [0u8; 20];
-                for _ in 0..6 {
-                    let n = hid_read_timeout(handle, &mut resp, 300);
-                    if n == 20 && resp[0] == 0x13 && resp[1] == 0x4A {
-                        let pct = resp[5];
-                        let charging = resp[6] == 0x10;
-                        if (1..=100).contains(&pct) {
-                            return Some((pct as f32, charging));
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                HidD_FlushQueue(handle);
+                if hid_write_timeout(handle, &req, 250) {
+                    let mut resp = [0u8; 20];
+                    for _ in 0..8 {
+                        let n = hid_read_timeout(handle, &mut resp, 250);
+                        if n == 20 && resp[0] == 0x13 && resp[1] == 0x4A {
+                            let pct = resp[5];
+                            let charging = resp[6] == 0x10;
+                            if (1..=100).contains(&pct) {
+                                return Some((pct as f32, charging));
+                            }
+                        } else if n == 0 {
+                            break;
                         }
-                    } else if n == 0 {
-                        break;
                     }
                 }
             }
+            return None;
         }
 
         if out_len == 65 && in_len == 65 {
@@ -1148,8 +1337,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropping_unscheduled_poll_allows_retry() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let guard = PollGuard(flag.clone());
+        let job = move || drop(guard);
+        drop(job);
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
     fn slugifies_device_names_cleanly() {
-        assert_eq!(slugify("Logitech G PRO X Superlight"), "logitech_g_pro_x_superlight");
+        assert_eq!(
+            slugify("Logitech G PRO X Superlight"),
+            "logitech_g_pro_x_superlight"
+        );
         assert_eq!(slugify("   "), "device");
     }
 

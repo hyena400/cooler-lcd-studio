@@ -52,7 +52,7 @@ impl WeatherReader {
 
         let needs_fetch = self
             .last_fetch
-            .map_or(true, |t| t.elapsed() >= REFRESH_INTERVAL);
+            .is_none_or(|t| t.elapsed() >= REFRESH_INTERVAL);
         if needs_fetch
             && self
                 .inflight

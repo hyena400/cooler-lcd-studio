@@ -12,7 +12,7 @@ use crate::device::protocol::PixelFormat;
 use crate::error::{AppError, AppResult};
 use crate::render::contrast::parse_hex_color;
 use crate::render::fonts::{
-    centered_text_bounds, draw_text_centered, draw_text_centered_faded, load_font, measure_text,
+    centered_text_bounds, draw_text_centered, draw_text_centered_styled, load_font, measure_text,
 };
 use crate::sensors::{SensorSnapshot, CLOCK_SENSOR_ID};
 use crate::theme::{AudioVisStyle, BackgroundFit, GaugeStyle, Layer, QuotaShape, Theme};
@@ -321,7 +321,7 @@ fn quota_dial_radius(
     font_size: f32,
 ) -> f32 {
     custom
-        .map(|radius| radius.clamp(24.0, 160.0))
+        .map(|radius| radius.clamp(18.0, 160.0))
         .unwrap_or_else(|| (card_width.max(card_height) * 0.5).max(font_size * 1.75))
 }
 
@@ -514,6 +514,7 @@ fn draw_music(
         font_family,
         font_weight,
         color,
+        color_end,
         ..
     } = layer
     else {
@@ -594,7 +595,7 @@ fn draw_music(
     let gap = if timeline.is_some() { 5.0 } else { 0.0 };
     let artist_width = (text_w - left_timer - right_timer - gap * 2.0).max(0.0);
     let timer_y = top + height * 0.48;
-    draw_text_centered(
+    draw_text_centered_styled(
         pixmap,
         &title,
         text_center,
@@ -603,6 +604,8 @@ fn draw_music(
         font_family,
         *font_weight,
         color,
+        color_end.as_deref(),
+        None,
     );
     if artist_width >= detail_size {
         let artist = truncate_music_text(artist, artist_width, font_family, 400, detail_size);
@@ -631,14 +634,19 @@ fn draw_music(
     );
     if let Some((progress, elapsed, total)) = timeline {
         if progress > 0.0 {
-            fill_rounded_rect(
+            fill_rounded_rect_gradient(
                 pixmap,
                 text_x,
                 bar_y,
                 text_w * progress as f32,
                 bar_h,
                 bar_h * 0.5,
-                "#74E2BD",
+                if color_end.is_some() {
+                    color
+                } else {
+                    "#74E2BD"
+                },
+                color_end.as_deref(),
             );
         }
         for (text, x) in [
@@ -711,7 +719,6 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
             quota_inner_offset_y,
             quota_arc_gap,
             quota_radius,
-            thermo_color,
             ..
         } => {
             let text = sensor_text(
@@ -896,7 +903,7 @@ fn text_footprint(
 }
 
 /// Keep the entire rotated footprint inside the visible LCD.
-fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -> Layer {
+pub(crate) fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, height: f32) -> Layer {
     let mut fitted = layer.clone();
     for _ in 0..8 {
         let (_, _, w, h) = rotated_layer_bounds(&fitted, sensors, height);
@@ -993,11 +1000,29 @@ fn sensor_text(
     format!("{:.*}{unit}", decimals as usize, reading.value)
 }
 
+fn anim_seconds() -> f32 {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (d.as_secs() % 3600) as f32 + d.subsec_nanos() as f32 * 1.0e-9
+}
+
+fn charging_pulse() -> (f32, String) {
+    // Gentle ~2.4s cosine breath matching the smooth clock colon fade
+    let phase = 0.5 - 0.5 * (anim_seconds() * 2.6).cos();
+    // Soft luminous emerald (#34D399) -> warm mint-lime (#BEF264)
+    let r = (0x34 as f32 + (0xBE - 0x34) as f32 * phase).round() as u8;
+    let g = (0xD3 as f32 + (0xF2 - 0xD3) as f32 * phase).round() as u8;
+    let b = (0x99 as f32 + (0x64 as f32 - 0x99 as f32) * phase).round() as u8;
+    (phase, format!("#{r:02X}{g:02X}{b:02X}"))
+}
+
 fn clock_colon_opacity(elapsed: Duration) -> f32 {
     let seconds = (elapsed.as_secs() % 2) as f32 + elapsed.subsec_nanos() as f32 * 1.0e-9;
     0.5 + 0.5 * (std::f32::consts::PI * seconds).cos()
 }
 
+#[cfg(test)]
 fn ring_progress_color<'a>(sensors: &SensorSnapshot, sensor_id: &str, normal: &'a str) -> &'a str {
     resolve_thermo_color(sensors, sensor_id, normal, false)
 }
@@ -1387,6 +1412,7 @@ fn draw_layer_content(
             min_value,
             max_value,
             color,
+            color_end,
             track_color,
             thermo_color,
             ..
@@ -1394,6 +1420,33 @@ fn draw_layer_content(
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
             let pct = ((val - min_value) / (max_value - min_value).max(0.001)).clamp(0.0, 1.0);
             let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
+
+            let is_battery_layer = sensor_id.starts_with("battery.");
+            let is_charging_arc = is_battery_layer
+                && sensors
+                    .get(sensor_id)
+                    .and_then(|r| r.display_text.as_deref())
+                    .is_some_and(|t| t.contains('⚡'));
+            let (charge_phase, charge_hex) = if is_charging_arc {
+                let (p, h) = charging_pulse();
+                (p, Some(h))
+            } else {
+                (0.0, None)
+            };
+            let arc_color = charge_hex.as_deref().unwrap_or(active_color);
+            let arc_end = if is_charging_arc || *thermo_color || active_color == "#FF4D58" {
+                None
+            } else {
+                color_end
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let arc_thickness = if is_charging_arc {
+                *thickness + charge_phase * 0.95
+            } else {
+                *thickness
+            };
 
             draw_backdrop(pixmap);
 
@@ -1403,23 +1456,56 @@ fn draw_layer_content(
                     let start_deg = 145.0f32;
                     let total_sweep = 250.0f32;
                     let gap_deg = 3.5f32;
-                    let seg_sweep = (total_sweep - gap_deg * (segments - 1) as f32) / segments as f32;
+                    let seg_sweep =
+                        (total_sweep - gap_deg * (segments - 1) as f32) / segments as f32;
                     let lit = (pct * segments as f32).round() as usize;
                     for i in 0..segments {
                         let a0 = start_deg + i as f32 * (seg_sweep + gap_deg);
-                        let col = if i < lit && pct > 0.005 {
-                            active_color
+                        if i < lit && pct > 0.005 {
+                            if let Some(end_hex) = arc_end {
+                                let t = i as f32 / (segments - 1).max(1) as f32;
+                                let seg_col = lerp_hex_color(arc_color, end_hex, t);
+                                draw_arc(
+                                    pixmap,
+                                    *x,
+                                    *y,
+                                    *radius,
+                                    arc_thickness,
+                                    a0,
+                                    a0 + seg_sweep,
+                                    &seg_col,
+                                );
+                            } else {
+                                draw_arc(
+                                    pixmap,
+                                    *x,
+                                    *y,
+                                    *radius,
+                                    arc_thickness,
+                                    a0,
+                                    a0 + seg_sweep,
+                                    arc_color,
+                                );
+                            }
                         } else {
-                            track_color
-                        };
-                        draw_arc(pixmap, *x, *y, *radius, *thickness, a0, a0 + seg_sweep, col);
+                            draw_arc(
+                                pixmap,
+                                *x,
+                                *y,
+                                *radius,
+                                arc_thickness,
+                                a0,
+                                a0 + seg_sweep,
+                                track_color,
+                            );
+                        }
                     }
                 }
                 GaugeStyle::MinimalRing => {
-                    let thin = (*thickness * 0.48).clamp(2.0, 4.5);
+                    let thin = (arc_thickness * 0.48).clamp(2.0, 4.5);
                     draw_arc(pixmap, *x, *y, *radius, thin, -90.0, 270.0, track_color);
                     if pct > 0.005 {
-                        draw_arc(
+                        draw_arc_gradient(
                             pixmap,
                             *x,
                             *y,
@@ -1427,7 +1513,8 @@ fn draw_layer_content(
                             thin,
                             -90.0,
                             -90.0 + 360.0 * pct,
-                            active_color,
+                            arc_color,
+                            arc_end,
                         );
                     }
                     let tick_paint = paint_from_hex("#FFFFFF55");
@@ -1437,14 +1524,21 @@ fn draw_layer_content(
                         ..Stroke::default()
                     };
                     for i in 0..12 {
-                        let a = (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+                        let a =
+                            (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
                         let r0 = *radius + thin * 0.65;
                         let r1 = r0 + if i % 3 == 0 { 4.5 } else { 2.5 };
                         let mut pb = PathBuilder::new();
                         pb.move_to(*x + a.cos() * r0, *y + a.sin() * r0);
                         pb.line_to(*x + a.cos() * r1, *y + a.sin() * r1);
                         if let Some(p) = pb.finish() {
-                            pixmap.stroke_path(&p, &tick_paint, &tick_stroke, Transform::identity(), None);
+                            pixmap.stroke_path(
+                                &p,
+                                &tick_paint,
+                                &tick_stroke,
+                                Transform::identity(),
+                                None,
+                            );
                         }
                     }
                 }
@@ -1466,15 +1560,16 @@ fn draw_layer_content(
                         track_color,
                     );
                     if pct > 0.005 {
-                        draw_arc(
+                        draw_arc_gradient(
                             pixmap,
                             *x,
                             *y,
                             *radius,
-                            *thickness,
+                            arc_thickness,
                             start_deg,
                             start_deg + sweep_deg * pct,
-                            active_color,
+                            arc_color,
+                            arc_end,
                         );
                     }
                 }
@@ -1515,15 +1610,36 @@ fn draw_layer_content(
                         raw_value_size
                     };
                     let icon_y = *y - inner * 0.36;
-                    let text_y = *y + inner * 0.22;
-                    draw_device_kind_icon(
-                        pixmap,
-                        *x,
-                        icon_y,
-                        icon_size,
-                        dev_kind,
-                        active_color,
-                    );
+                    let text_y = *y + inner * 0.24;
+                    if is_charging {
+                        // Only the arc/ring pulses; device icon, lightning bolt, and percentage stay completely steady
+                        draw_device_kind_icon(
+                            pixmap,
+                            *x - inner * 0.24,
+                            icon_y,
+                            (icon_size * 0.94).max(8.5),
+                            dev_kind,
+                            active_color,
+                        );
+                        let bolt_size = icon_size.clamp(9.5, 20.0);
+                        draw_battery_status_icon(
+                            pixmap,
+                            *x + inner * 0.28,
+                            icon_y,
+                            bolt_size,
+                            pct,
+                            true,
+                        );
+                    } else {
+                        draw_device_kind_icon(
+                            pixmap,
+                            *x,
+                            icon_y,
+                            icon_size,
+                            dev_kind,
+                            active_color,
+                        );
+                    }
                     draw_text_centered(
                         pixmap,
                         &text,
@@ -1532,18 +1648,8 @@ fn draw_layer_content(
                         value_size,
                         font_family,
                         font_weight.unwrap_or(700),
-                        if is_charging { "#5EE3A8" } else { color },
+                        color,
                     );
-                    if is_charging {
-                        draw_battery_status_icon(
-                            pixmap,
-                            *x,
-                            *y + inner * 0.80,
-                            (inner * 0.38).clamp(8.0, 18.0),
-                            pct,
-                            true,
-                        );
-                    }
                 } else {
                     draw_text_centered(
                         pixmap,
@@ -1601,6 +1707,7 @@ fn draw_layer_content(
             min_value,
             max_value,
             color,
+            color_end,
             track_color,
             thermo_color,
             ..
@@ -1608,18 +1715,34 @@ fn draw_layer_content(
             let val = sensors.value_of(sensor_id).unwrap_or(0.0);
             let pct = ((val - min_value) / (max_value - min_value).max(0.001)).clamp(0.0, 1.0);
             let active_color = resolve_thermo_color(sensors, sensor_id, color, *thermo_color);
+            let is_charging_bar = sensor_id.starts_with("battery.")
+                && sensors
+                    .get(sensor_id)
+                    .and_then(|r| r.display_text.as_deref())
+                    .is_some_and(|t| t.contains('⚡'));
+            let charge_bar_hex = is_charging_bar.then(|| charging_pulse().1);
+            let fill_color = charge_bar_hex.as_deref().unwrap_or(active_color);
+            let fill_end = if is_charging_bar || *thermo_color || active_color == "#FF4D58" {
+                None
+            } else {
+                color_end
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
 
             draw_backdrop(pixmap);
             fill_rounded_rect(pixmap, *x, *y, *width, *height, *height * 0.5, track_color);
             if pct > 0.005 {
-                fill_rounded_rect(
+                fill_rounded_rect_gradient(
                     pixmap,
                     *x,
                     *y,
                     (*width * pct).max(*height * 0.6),
                     *height,
                     *height * 0.5,
-                    active_color,
+                    fill_color,
+                    fill_end,
                 );
             }
             let caption = label.trim();
@@ -1645,6 +1768,7 @@ fn draw_layer_content(
             font_family,
             font_weight,
             color,
+            color_end,
             label_color,
             show_unit,
             decimals,
@@ -1783,12 +1907,19 @@ fn draw_layer_content(
                     fraction,
                     color,
                 );
+                let max_cap_w = ((radius - stroke * 1.8) * 1.18).max(14.0);
+                let (cap_w, _) = layer_text_size(label, font_family, 600, dial_label);
+                let fitted_dial_label = if cap_w > max_cap_w {
+                    (dial_label * (max_cap_w / cap_w)).max(6.5)
+                } else {
+                    dial_label
+                };
                 draw_text_centered(
                     pixmap,
                     label,
                     *x,
-                    cy - radius * 0.48,
-                    dial_label,
+                    cy - radius * 0.46,
+                    fitted_dial_label,
                     font_family,
                     600,
                     label_color,
@@ -1987,10 +2118,7 @@ fn draw_layer_content(
                     let gap = (icon_size * 0.25).clamp(4.0, 14.0);
                     let total_w = icon_size + gap + tw;
                     let icon_cx = *x - total_w * 0.5 + icon_size * 0.5;
-                    let elapsed = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs_f32();
+                    let elapsed = anim_seconds();
                     draw_animated_weather_icon(pixmap, icon_cx, *y, icon_size, code, elapsed);
                     *x + total_w * 0.5 - tw * 0.5
                 } else if is_battery || hw_kind != "device" {
@@ -2024,7 +2152,7 @@ fn draw_layer_content(
                                 pixmap,
                                 start_x + icon_size + bolt_w * 0.5,
                                 *y,
-                                icon_size * 0.72,
+                                icon_size * 0.78,
                                 pct,
                                 true,
                             );
@@ -2039,7 +2167,17 @@ fn draw_layer_content(
                 } else {
                     *x
                 };
-                draw_text_centered_faded(
+                // In digits-only mode (no ring/bar), only the digits pulse when charging
+                let charge_text_hex = is_charging.then(|| charging_pulse().1);
+                let text_end = if is_charging || *thermo_color || active_color == "#FF4D58" {
+                    None
+                } else {
+                    color_end
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                };
+                draw_text_centered_styled(
                     pixmap,
                     &clean_text,
                     text_x,
@@ -2047,7 +2185,8 @@ fn draw_layer_content(
                     *font_size,
                     font_family,
                     *font_weight,
-                    if is_charging { "#5EE3A8" } else { active_color },
+                    charge_text_hex.as_deref().unwrap_or(active_color),
+                    text_end,
                     faded,
                 );
                 if let Some(weekly_pct) = weekly_percent {
@@ -2098,10 +2237,11 @@ fn draw_layer_content(
             font_family,
             font_weight,
             color,
+            color_end,
             ..
         } => {
             draw_backdrop(pixmap);
-            draw_text_centered(
+            draw_text_centered_styled(
                 pixmap,
                 content,
                 *x,
@@ -2110,6 +2250,8 @@ fn draw_layer_content(
                 font_family,
                 *font_weight,
                 color,
+                color_end.as_deref(),
+                None,
             );
         }
         Layer::Sparkline {
@@ -2120,6 +2262,7 @@ fn draw_layer_content(
             width,
             height,
             color,
+            color_end,
             fill_opacity,
             show_value,
             thermo_color,
@@ -2139,7 +2282,11 @@ fn draw_layer_content(
                     let cur = sensors.value_of(sensor_id).unwrap_or(40.0);
                     vec![cur, cur]
                 });
-            let min_v = samples.iter().copied().fold(f32::INFINITY, f32::min).min(0.0);
+            let min_v = samples
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min)
+                .min(0.0);
             let max_v = samples
                 .iter()
                 .copied()
@@ -2198,7 +2345,16 @@ fn draw_layer_content(
             }
 
             if let Some(line_path) = line_pb.finish() {
-                let paint = paint_from_hex(active_color);
+                let spark_end = if *thermo_color || active_color == "#FF4D58" {
+                    None
+                } else {
+                    color_end
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                };
+                let paint =
+                    paint_gradient_or_hex(active_color, spark_end, gx, gy + gh, gx + gw, gy);
                 let stroke = Stroke {
                     width: 2.5,
                     line_cap: LineCap::Round,
@@ -2321,6 +2477,7 @@ fn draw_layer_content(
             y,
             radius,
             color,
+            color_end,
             accent_color,
             show_seconds,
             show_ticks,
@@ -2330,13 +2487,31 @@ fn draw_layer_content(
             draw_backdrop(pixmap);
             let r = (*radius).max(20.0);
             let accent = accent_color.as_deref().unwrap_or("#7AD3FF");
+            let clock_end = color_end
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
 
-            draw_arc(pixmap, *x, *y, r - 2.0, 2.5, 0.0, 360.0, "#FFFFFF38");
+            draw_arc_gradient(
+                pixmap,
+                *x,
+                *y,
+                r - 2.0,
+                2.5,
+                0.0,
+                360.0,
+                if clock_end.is_some() {
+                    color
+                } else {
+                    "#FFFFFF38"
+                },
+                clock_end,
+            );
 
             if *show_ticks {
                 for i in 0..12 {
-                    let angle = (i as f32 / 12.0) * std::f32::consts::TAU
-                        - std::f32::consts::FRAC_PI_2;
+                    let angle =
+                        (i as f32 / 12.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
                     let major = i % 3 == 0;
                     let inner = r - if major { r * 0.18 } else { r * 0.11 };
                     let outer = r - 5.0;
@@ -2377,15 +2552,31 @@ fn draw_layer_content(
                     }
                 };
 
-            draw_hand(pixmap, hours / 12.0, r * 0.52, (r * 0.065).clamp(2.5, 6.0), color);
-            draw_hand(pixmap, mins / 60.0, r * 0.74, (r * 0.045).clamp(2.0, 4.5), color);
+            draw_hand(
+                pixmap,
+                hours / 12.0,
+                r * 0.52,
+                (r * 0.065).clamp(2.5, 6.0),
+                color,
+            );
+            draw_hand(
+                pixmap,
+                mins / 60.0,
+                r * 0.74,
+                (r * 0.045).clamp(2.0, 4.5),
+                color,
+            );
             if *show_seconds {
                 draw_hand(pixmap, secs / 60.0, r * 0.80, 1.8, accent);
             }
             if *show_digital {
-                let dig = format!("{:02}:{:02}", (total_secs / 3600) % 24, (total_secs / 60) % 60);
+                let dig = format!(
+                    "{:02}:{:02}",
+                    (total_secs / 3600) % 24,
+                    (total_secs / 60) % 60
+                );
                 let dig_size = (r * 0.30).clamp(9.0, 18.0);
-                draw_text_centered(
+                draw_text_centered_styled(
                     pixmap,
                     &dig,
                     *x,
@@ -2393,7 +2584,9 @@ fn draw_layer_content(
                     dig_size,
                     "segoe_ui",
                     700,
-                    accent,
+                    if clock_end.is_some() { color } else { accent },
+                    clock_end,
+                    None,
                 );
             }
             if let Some(dot) = PathBuilder::from_circle(*x, *y, (r * 0.065).clamp(2.5, 6.0)) {
@@ -2461,14 +2654,7 @@ fn battery_device_kind(sensors: &SensorSnapshot, sensor_id: &str) -> &'static st
     }
 }
 
-fn draw_device_kind_icon(
-    pixmap: &mut Pixmap,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    kind: &str,
-    hex: &str,
-) {
+fn draw_device_kind_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, kind: &str, hex: &str) {
     let paint = paint_from_hex(hex);
     let sw = (size * 0.095).clamp(1.4, 3.2);
     let stroke = Stroke {
@@ -2591,8 +2777,24 @@ fn draw_device_kind_icon(
             let dcy = cy;
             let arm = (size * 0.11).max(2.0);
             let thick = (sw * 0.9).max(1.5);
-            fill_rounded_rect(pixmap, dcx - arm, dcy - thick * 0.5, arm * 2.0, thick, 1.0, hex);
-            fill_rounded_rect(pixmap, dcx - thick * 0.5, dcy - arm, thick, arm * 2.0, 1.0, hex);
+            fill_rounded_rect(
+                pixmap,
+                dcx - arm,
+                dcy - thick * 0.5,
+                arm * 2.0,
+                thick,
+                1.0,
+                hex,
+            );
+            fill_rounded_rect(
+                pixmap,
+                dcx - thick * 0.5,
+                dcy - arm,
+                thick,
+                arm * 2.0,
+                1.0,
+                hex,
+            );
             // Right two action dots
             let dot_r = (size * 0.065).max(1.5);
             for (dx, dy) in [(0.68, -0.10), (0.78, 0.10)] {
@@ -2610,7 +2812,15 @@ fn draw_device_kind_icon(
                 pixmap.stroke_path(&body, &paint, &stroke, Transform::identity(), None);
             }
             let core = die * 0.44;
-            fill_rounded_rect(pixmap, cx - core * 0.5, cy - core * 0.5, core, core, core * 0.2, hex);
+            fill_rounded_rect(
+                pixmap,
+                cx - core * 0.5,
+                cy - core * 0.5,
+                core,
+                core,
+                core * 0.2,
+                hex,
+            );
             let pin_len = size * 0.14;
             for i in -1..=1 {
                 let off = i as f32 * (die * 0.28);
@@ -2644,7 +2854,9 @@ fn draw_device_kind_icon(
                 if let Some(ring) = PathBuilder::from_circle(fx, gy + gh * 0.5, fan_r) {
                     pixmap.stroke_path(&ring, &paint, &stroke, Transform::identity(), None);
                 }
-                if let Some(hub) = PathBuilder::from_circle(fx, gy + gh * 0.5, (fan_r * 0.35).max(1.2)) {
+                if let Some(hub) =
+                    PathBuilder::from_circle(fx, gy + gh * 0.5, (fan_r * 0.35).max(1.2))
+                {
                     pixmap.fill_path(&hub, &paint, FillRule::Winding, Transform::identity(), None);
                 }
             }
@@ -2747,18 +2959,17 @@ fn draw_battery_status_icon(
     pb.close();
     if let Some(path) = pb.finish() {
         let paint = paint_from_hex("#FACC15");
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
-fn draw_animated_weather_icon(
-    pixmap: &mut Pixmap,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    code: i32,
-    t: f32,
-) {
+fn draw_animated_weather_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, code: i32, t: f32) {
     let r = size * 0.42;
     let draw_circle = |pixmap: &mut Pixmap, x: f32, y: f32, rad: f32, hex: &str| {
         if let Some(p) = PathBuilder::from_circle(x, y, rad.max(1.0)) {
@@ -2811,7 +3022,13 @@ fn draw_animated_weather_icon(
         }
         // Overcast / Fog: layered swaying clouds
         3 | 45 | 48 => {
-            draw_cloud(pixmap, cx - r * 0.18 - sway * 0.7, cy - r * 0.12, 0.78, "#94A3B8");
+            draw_cloud(
+                pixmap,
+                cx - r * 0.18 - sway * 0.7,
+                cy - r * 0.12,
+                0.78,
+                "#94A3B8",
+            );
             draw_cloud(pixmap, cx + r * 0.1 + sway, cy + r * 0.14, 0.92, "#CBD5E1");
         }
         // Rain / Showers: cloud + animated falling cyan drops
@@ -2877,6 +3094,75 @@ fn paint_from_hex(hex: &str) -> Paint<'static> {
     paint.set_color(Color::from_rgba8(r, g, b, a));
     paint.anti_alias = true;
     paint
+}
+
+fn lerp_hex_color(start_hex: &str, end_hex: &str, t: f32) -> String {
+    let t = t.clamp(0.0, 1.0);
+    let [r1, g1, b1, _] = parse_hex_color(start_hex);
+    let [r2, g2, b2, _] = parse_hex_color(end_hex);
+    let r = (r1 as f32 + (r2 as f32 - r1 as f32) * t).round() as u8;
+    let g = (g1 as f32 + (g2 as f32 - g1 as f32) * t).round() as u8;
+    let b = (b1 as f32 + (b2 as f32 - b1 as f32) * t).round() as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+fn paint_gradient_or_hex(
+    start_hex: &str,
+    end_hex: Option<&str>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Paint<'static> {
+    let Some(end_hex) = end_hex.map(str::trim).filter(|s| !s.is_empty()) else {
+        return paint_from_hex(start_hex);
+    };
+    let [r1, g1, b1, a1] = parse_hex_color(start_hex);
+    let [r2, g2, b2, a2] = parse_hex_color(end_hex);
+    let stops = vec![
+        tiny_skia::GradientStop::new(0.0, Color::from_rgba8(r1, g1, b1, a1)),
+        tiny_skia::GradientStop::new(1.0, Color::from_rgba8(r2, g2, b2, a2)),
+    ];
+    let mut paint = Paint::default();
+    if let Some(shader) = tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(x0, y0),
+        tiny_skia::Point::from_xy(x1, y1),
+        stops,
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        paint.shader = shader;
+        paint.anti_alias = true;
+        paint
+    } else {
+        paint_from_hex(start_hex)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same geometry as fill_rounded_rect plus gradient endpoint"
+)]
+fn fill_rounded_rect_gradient(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    hex: &str,
+    hex_end: Option<&str>,
+) {
+    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
+        let paint = paint_gradient_or_hex(hex, hex_end, x, y, x + w.max(1.0), y);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
 }
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
@@ -3057,6 +3343,26 @@ fn draw_arc(
     end_deg: f32,
     hex: &str,
 ) {
+    draw_arc_gradient(
+        pixmap, cx, cy, radius, thickness, start_deg, end_deg, hex, None,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "drawing primitive with explicit geometry, stroke and optional gradient"
+)]
+fn draw_arc_gradient(
+    pixmap: &mut Pixmap,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    start_deg: f32,
+    end_deg: f32,
+    hex: &str,
+    hex_end: Option<&str>,
+) {
     let steps = 72usize;
     let mut pb = PathBuilder::new();
     for i in 0..=steps {
@@ -3071,7 +3377,14 @@ fn draw_arc(
         }
     }
     if let Some(path) = pb.finish() {
-        let paint = paint_from_hex(hex);
+        let paint = paint_gradient_or_hex(
+            hex,
+            hex_end,
+            cx - radius,
+            cy - radius,
+            cx + radius,
+            cy + radius,
+        );
         let stroke = Stroke {
             width: thickness,
             line_cap: tiny_skia::LineCap::Round,
@@ -3084,6 +3397,7 @@ fn draw_arc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::fonts::draw_text_centered_faded;
 
     #[cfg(windows)]
     #[test]
@@ -3697,6 +4011,34 @@ mod tests {
         );
         assert!(!has_timer_ink(123..180), "time labels should be separated");
         assert!(measure_layers(&theme, &snapshot, 240, 150).contains_key("music"));
+    }
+
+    #[test]
+    fn high_temperature_overrides_the_entire_ring_gradient() {
+        let mut theme = Theme::default_starter();
+        theme.layers.truncate(1);
+        let mut sensors = SensorSnapshot::default();
+        sensors.readings.push(crate::sensors::SensorReading {
+            id: "cpu.temp".into(),
+            name: "CPU".into(),
+            category: crate::sensors::SensorCategory::Cpu,
+            value: 95.,
+            unit: "°C".into(),
+            display_text: None,
+        });
+        let bg = RgbaImage::new(640, 480);
+        for value in [95., 65.] {
+            sensors.readings[0].value = value;
+            let render = |end: Option<String>| {
+                let mut copy = theme.clone();
+                let Layer::RingGauge { color_end, .. } = &mut copy.layers[0] else {
+                    panic!()
+                };
+                *color_end = end;
+                compose_frame(&bg, 640, 480, &copy, &sensors).unwrap()
+            };
+            assert_eq!(render(None) == render(Some("#00FF00".into())), value > 90.);
+        }
     }
 
     #[test]

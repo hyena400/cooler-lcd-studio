@@ -114,14 +114,18 @@ mod imp {
                     return None;
                 }
                 let open: FnPawnioOpen = match GetProcAddress(lib, c"pawnio_open".as_ptr().cast()) {
-                    Some(f) => std::mem::transmute(f),
+                    Some(f) => {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnPawnioOpen>(f)
+                    }
                     None => {
                         FreeLibrary(lib);
                         return None;
                     }
                 };
                 let load: FnPawnioLoad = match GetProcAddress(lib, c"pawnio_load".as_ptr().cast()) {
-                    Some(f) => std::mem::transmute(f),
+                    Some(f) => {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnPawnioLoad>(f)
+                    }
                     None => {
                         FreeLibrary(lib);
                         return None;
@@ -129,7 +133,10 @@ mod imp {
                 };
                 let execute: FnPawnioExecute =
                     match GetProcAddress(lib, c"pawnio_execute".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnPawnioExecute,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -137,7 +144,10 @@ mod imp {
                     };
                 let close: FnPawnioClose =
                     match GetProcAddress(lib, c"pawnio_close".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnPawnioClose,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -263,8 +273,11 @@ mod imp {
                 }
                 Mode::IntelMsr { tj_max } => unsafe {
                     // Prefer IA32_PACKAGE_THERM_STATUS (0x1B1); fallback to IA32_THERM_STATUS (0x19C).
-                    let val = Self::read_msr_raw(self.handle, self.execute, IA32_PACKAGE_THERM_STATUS)
-                        .or_else(|| Self::read_msr_raw(self.handle, self.execute, IA32_THERM_STATUS))?;
+                    let val =
+                        Self::read_msr_raw(self.handle, self.execute, IA32_PACKAGE_THERM_STATUS)
+                            .or_else(|| {
+                                Self::read_msr_raw(self.handle, self.execute, IA32_THERM_STATUS)
+                            })?;
                     let readout = ((val >> 16) & 0x7F) as f32;
                     let temp = tj_max - readout;
                     if temp > 1.0 && temp < 130.0 {

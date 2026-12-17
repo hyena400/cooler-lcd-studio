@@ -205,6 +205,9 @@ pub fn spawn_engine(
         let mut carousel_idx: usize = 0;
         let mut override_theme_cache: Option<(String, Theme)> = None;
         let mut prev_effective_theme_id = String::new();
+        let mut smoothed_values: std::collections::HashMap<String, f32> =
+            std::collections::HashMap::new();
+        let mut last_smooth_tick = Instant::now();
         let started_at = Instant::now();
 
         loop {
@@ -407,7 +410,8 @@ pub fn spawn_engine(
                 && is_night_hour(settings.night_start_hour, settings.night_end_hour);
             let idle_sleep = settings.idle_sleep_minutes > 0
                 && idle_seconds() >= u64::from(settings.idle_sleep_minutes) * 60;
-            let screen_off = screen_off || idle_sleep || (night_active && settings.night_brightness == 0);
+            let screen_off =
+                screen_off || idle_sleep || (night_active && settings.night_brightness == 0);
             if night_active && settings.night_brightness > 0 {
                 theme.brightness = theme.brightness.min(settings.night_brightness);
             }
@@ -436,20 +440,75 @@ pub fn spawn_engine(
                 }
             }
 
-            // 4. Read latest sensors from dedicated background thread
-            let sensors = shared
+            // 4. Read latest sensors from dedicated background thread & smoothly interpolate hardware gauges
+            let mut sensors = shared
                 .lock()
                 .map(|st| st.latest_sensors.clone())
                 .unwrap_or_default();
+
+            smoothed_values.retain(|id, _| sensors.get(id).is_some());
+            let smooth_dt = last_smooth_tick.elapsed().as_secs_f32().clamp(0.016, 0.25);
+            last_smooth_tick = Instant::now();
+            let smooth_alpha = 1.0 - (-smooth_dt * 4.2).exp();
+            let mut sensors_gliding = false;
+            for reading in &mut sensors.readings {
+                let is_hw = reading.id.starts_with("cpu.")
+                    || reading.id.starts_with("gpu.")
+                    || reading.id.starts_with("ram.")
+                    || reading.id.starts_with("disk.")
+                    || reading.id.starts_with("net.");
+                if !is_hw
+                    || !theme.layers.iter().any(|layer| {
+                        matches!(layer,
+                            Layer::SensorValue { sensor_id, .. } | Layer::RingGauge { sensor_id, .. }
+                            | Layer::BarGauge { sensor_id, .. } if sensor_id == &reading.id)
+                    })
+                {
+                    if is_hw { smoothed_values.remove(&reading.id); }
+                    continue;
+                }
+                let target = reading.value;
+                let current = smoothed_values.entry(reading.id.clone()).or_insert(target);
+                let diff = target - *current;
+                if diff.abs() < 0.25
+                    || !diff.is_finite()
+                    || screen_off
+                    || (settings.throttle_on_fullscreen && fullscreen_active)
+                {
+                    sensors_gliding |= *current != target;
+                    *current = target;
+                } else {
+                    *current += diff * smooth_alpha;
+                    sensors_gliding = true;
+                }
+                reading.value = *current;
+                if reading.id.starts_with("net.") {
+                    reading.display_text = Some(format!("{:.1} МБ/с", reading.value.max(0.0)));
+                }
+            }
 
             let fullscreen_throttled = settings.throttle_on_fullscreen && fullscreen_active;
             let playing = !paused && !screen_off && media.is_animated() && !fullscreen_throttled;
             let clock_fading = !screen_off
                 && !fullscreen_throttled
-                && theme.layers.iter().any(|layer| {
-                    matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
-                        || matches!(layer, Layer::AnalogClock { .. })
-                });
+                && (sensors_gliding
+                    || theme.layers.iter().any(|layer| {
+                        matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
+                            || matches!(layer, Layer::AnalogClock { .. })
+                            || match layer {
+                                Layer::SensorValue { sensor_id, .. }
+                                | Layer::RingGauge { sensor_id, .. }
+                                | Layer::BarGauge { sensor_id, .. }
+                                    if sensor_id.starts_with("battery.") =>
+                                {
+                                    sensors
+                                        .get(sensor_id)
+                                        .and_then(|r| r.display_text.as_deref())
+                                        .is_some_and(|t| t.contains('⚡'))
+                                }
+                                _ => false,
+                            }
+                    }));
             let should_advance = playing && !bg_reloaded && tick_start >= next_frame;
             if should_advance || frame_step != 0 {
                 let delta = if frame_step != 0 { frame_step } else { 1 };

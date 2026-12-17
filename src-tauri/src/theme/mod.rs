@@ -112,6 +112,8 @@ pub enum Layer {
         #[serde(default = "default_font_weight")]
         font_weight: u16,
         color: String,
+        #[serde(default)]
+        color_end: Option<String>,
         label_color: String,
         show_unit: bool,
         decimals: u8,
@@ -164,6 +166,8 @@ pub enum Layer {
         #[serde(default = "default_font_weight")]
         font_weight: u16,
         color: String,
+        #[serde(default)]
+        color_end: Option<String>,
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -196,6 +200,8 @@ pub enum Layer {
         min_value: f32,
         max_value: f32,
         color: String,
+        #[serde(default)]
+        color_end: Option<String>,
         track_color: String,
         #[serde(default)]
         thermo_color: bool,
@@ -222,6 +228,8 @@ pub enum Layer {
         font_weight: u16,
         color: String,
         #[serde(default)]
+        color_end: Option<String>,
+        #[serde(default)]
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -244,6 +252,8 @@ pub enum Layer {
         min_value: f32,
         max_value: f32,
         color: String,
+        #[serde(default)]
+        color_end: Option<String>,
         track_color: String,
         #[serde(default)]
         thermo_color: bool,
@@ -268,6 +278,8 @@ pub enum Layer {
         width: f32,
         height: f32,
         color: String,
+        #[serde(default)]
+        color_end: Option<String>,
         #[serde(default = "default_fill_opacity")]
         fill_opacity: u8,
         #[serde(default = "default_true")]
@@ -323,6 +335,8 @@ pub enum Layer {
         radius: f32,
         color: String,
         #[serde(default)]
+        color_end: Option<String>,
+        #[serde(default)]
         accent_color: Option<String>,
         #[serde(default = "default_true")]
         show_seconds: bool,
@@ -363,6 +377,19 @@ impl Layer {
             | Self::Sparkline { id, .. }
             | Self::AudioVisualizer { id, .. }
             | Self::AnalogClock { id, .. } => id,
+        }
+    }
+
+    pub fn locked(&self) -> bool {
+        match self {
+            Self::SensorValue { locked, .. }
+            | Self::Text { locked, .. }
+            | Self::RingGauge { locked, .. }
+            | Self::BarGauge { locked, .. }
+            | Self::Music { locked, .. }
+            | Self::Sparkline { locked, .. }
+            | Self::AudioVisualizer { locked, .. }
+            | Self::AnalogClock { locked, .. } => *locked,
         }
     }
 }
@@ -444,6 +471,7 @@ impl Theme {
                     min_value: 20.0,
                     max_value: 100.0,
                     color: "#7AD3FF".into(),
+                    color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
                     backdrop: false,
@@ -462,6 +490,7 @@ impl Theme {
                     font_family: "segoe_ui".into(),
                     font_weight: 700,
                     color: "#F4EFE6".into(),
+                    color_end: None,
                     label_color: "#B4BDD0".into(),
                     show_unit: true,
                     decimals: 0,
@@ -501,6 +530,7 @@ impl Theme {
                     min_value: 20.0,
                     max_value: 95.0,
                     color: "#FFB020".into(),
+                    color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
                     backdrop: false,
@@ -519,6 +549,7 @@ impl Theme {
                     font_family: "segoe_ui".into(),
                     font_weight: 700,
                     color: "#F4EFE6".into(),
+                    color_end: None,
                     label_color: "#B4BDD0".into(),
                     show_unit: true,
                     decimals: 0,
@@ -553,6 +584,7 @@ impl Theme {
                     min_value: 0.0,
                     max_value: 100.0,
                     color: "#5DD39E".into(),
+                    color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
                     backdrop: false,
@@ -603,6 +635,14 @@ pub struct AppSettings {
     pub game_theme_id: Option<String>,
     #[serde(default)]
     pub weather_city: String,
+    #[serde(default)]
+    pub openrouter_api_key: String,
+    #[serde(default = "default_openrouter_model")]
+    pub openrouter_model: String,
+}
+
+fn default_openrouter_model() -> String {
+    "openrouter/free".into()
 }
 
 impl Default for AppSettings {
@@ -628,6 +668,8 @@ impl Default for AppSettings {
             game_profile_enabled: false,
             game_theme_id: None,
             weather_city: String::new(),
+            openrouter_api_key: String::new(),
+            openrouter_model: default_openrouter_model(),
         }
     }
 }
@@ -660,7 +702,7 @@ impl ThemeStore {
             return Ok(defaults);
         }
         let raw = fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
+        Ok(serde_json::from_str(raw.trim_start_matches('\u{feff}'))?)
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
@@ -675,7 +717,9 @@ impl ThemeStore {
             let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
                 if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(mut theme) = serde_json::from_str::<Theme>(&raw) {
+                    if let Ok(mut theme) =
+                        serde_json::from_str::<Theme>(raw.trim_start_matches('\u{feff}'))
+                    {
                         migrate_legacy_battery_ids(&mut theme);
                         themes.push(theme);
                     }

@@ -1,5 +1,5 @@
 import { useLocale } from "./lib/i18n";
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import pkg from '../package.json';
 import { fitLayer } from './lib/layerBounds';
 import { buildThemeFromPreset } from './lib/themePresets';
@@ -11,6 +11,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import {
   applyTheme,
+  autoLayoutWidgets,
   checkForUpdates,
   deleteTheme,
   exportThemeFile,
@@ -90,6 +91,21 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [aiLayoutBusy, setAiLayoutBusy] = useState(false);
+  const [aiLayoutStatus, setAiLayoutStatus] = useState<string | null>(null);
+  const [aiUndoSnapshot, setAiUndoSnapshot] = useState<{ before: Theme; after: Theme } | null>(null);
+  const currentDraft = useRef(draft);
+  const statusTimer = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentDraft.current = draft;
+    if (aiUndoSnapshot && draft !== aiUndoSnapshot.after) setAiUndoSnapshot(null);
+  }, [draft, aiUndoSnapshot]);
+  useEffect(() => () => window.clearTimeout(statusTimer.current), []);
+  const showLayoutStatus = (message: string, duration?: number) => {
+    window.clearTimeout(statusTimer.current);
+    setAiLayoutStatus(message);
+    if (duration) statusTimer.current = window.setTimeout(() => setAiLayoutStatus(null), duration);
+  };
 
   const [error, setError] = useState<string | null>(null);
   const savedTheme = useRef<Theme | null>(null);
@@ -545,6 +561,45 @@ export function App() {
     setSettings(await updateSettings(next));
   };
 
+  const handleAutoLayout = async () => {
+    if (!draft || aiLayoutBusy || draft.layers.every(layer => layer.locked)) return;
+    if (!settings.openrouter_api_key?.trim()) {
+      setShowSettings(true);
+      return;
+    }
+    setAiLayoutBusy(true);
+    showLayoutStatus(t("ИИ анализирует фон и расставляет виджеты…"));
+    try {
+      const result = await autoLayoutWidgets(draft);
+      if (currentDraft.current !== draft) {
+        showLayoutStatus(t("Тема изменилась. Расстановка отменена."), 5000);
+        return;
+      }
+      const after = { ...draft, layers: result.layers };
+      setAiUndoSnapshot({ before: draft, after });
+      setDraft(prev => prev === draft ? after : prev);
+      const shortModel = result.model.split('/').pop()?.replace(':free', '') ?? 'AI';
+      showLayoutStatus(`${t("Готово")} (${shortModel})`, 5000);
+    } catch (reason) {
+      if (currentDraft.current !== draft) {
+        showLayoutStatus('');
+        return;
+      }
+      const msg = String(reason).replace(/^Error:\s*/, '');
+      showLayoutStatus(msg, 7000);
+      if (msg.includes('API-ключ')) setShowSettings(true);
+    } finally {
+      setAiLayoutBusy(false);
+    }
+  };
+
+  const handleUndoAutoLayout = () => {
+    if (!aiUndoSnapshot || aiUndoSnapshot.after !== draft || aiLayoutBusy) return;
+    setDraft(prev => prev === aiUndoSnapshot.after ? { ...aiUndoSnapshot.before } : prev);
+    setAiUndoSnapshot(null);
+    showLayoutStatus(t("Расположение возвращено"), 3500);
+  };
+
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateStatus(null);
@@ -646,6 +701,10 @@ export function App() {
           onAddSensor={handleAddSensor}
           onAddLayer={handleAddLayer}
           onAddAiQuotaLayer={handleAddAiQuotaLayer}
+          onAutoLayout={() => run(handleAutoLayout)}
+          onUndoAutoLayout={aiUndoSnapshot?.after === draft ? handleUndoAutoLayout : undefined}
+          aiLayoutBusy={aiLayoutBusy}
+          aiLayoutStatus={aiLayoutStatus}
         />
 
         <Inspector

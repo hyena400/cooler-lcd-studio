@@ -13,6 +13,7 @@ import {
   Music,
   Pause,
   Play,
+  RotateCcw,
   Sparkles,
   Type,
 } from 'lucide-react';
@@ -45,6 +46,10 @@ interface ScreenStageProps {
   onAddSensor: () => void;
   onAddLayer: (kind: 'text' | 'music' | 'clock' | 'sparkline' | 'audio_visualizer' | 'analog_clock' | 'battery' | 'weather') => void;
   onAddAiQuotaLayer: (service: 'chatgpt' | 'antigravity' | 'claude') => void;
+  onAutoLayout?: () => void;
+  onUndoAutoLayout?: () => void;
+  aiLayoutBusy?: boolean;
+  aiLayoutStatus?: string | null;
 }
 
 type DragSession =
@@ -151,6 +156,10 @@ export function ScreenStage({
   onAddSensor,
   onAddLayer,
   onAddAiQuotaLayer,
+  onAutoLayout,
+  onUndoAutoLayout,
+  aiLayoutBusy,
+  aiLayoutStatus,
 }: ScreenStageProps) {
   const { t } = useLocale();
   const theme = previewBase64 ? savedTheme : {
@@ -681,6 +690,40 @@ export function ScreenStage({
   return (
     <main className="stage">
       <div className="stage-center">
+      {onAutoLayout && (
+        <div className="stage-top-bar" style={{ width: viewW + 20 }}>
+          {aiLayoutStatus ? (
+            <span className="ai-layout-status">{aiLayoutStatus}</span>
+          ) : (
+            <span />
+          )}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            {onUndoAutoLayout && (
+              <button
+                type="button"
+                className="btn"
+                style={{ height: 28, padding: '0 10px', borderRadius: 999, fontSize: 11.5 }}
+                onClick={onUndoAutoLayout}
+                disabled={aiLayoutBusy}
+                title={t("Вернуть прежнее расположение виджетов")}
+              >
+                <RotateCcw size={12} />
+                {t("Вернуть")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn ai-layout-btn"
+              onClick={onAutoLayout}
+              disabled={aiLayoutBusy || theme.layers.every(layer => layer.locked)}
+              title={t("Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты")}
+            >
+              <Sparkles size={13} className={aiLayoutBusy ? 'spin' : undefined} />
+              {aiLayoutBusy ? t("Расставляю…") : t("Расставить по AI")}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="screen-frame">
         <div
           ref={viewportRef}

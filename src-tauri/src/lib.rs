@@ -1,3 +1,4 @@
+pub mod ai_layout;
 pub mod commands;
 pub mod device;
 pub mod engine;
@@ -25,7 +26,7 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 use crate::commands::{
-    apply_theme, check_for_updates, delete_theme, download_gif_background, export_theme,
+    apply_theme, auto_layout_widgets, check_for_updates, delete_theme, download_gif_background, export_theme,
     get_bootstrap_state, get_diagnostics, import_background_media, import_theme_json,
     import_trcc_theme, install_update, preview_layers, refresh_wireless_batteries,
     relaunch_as_admin, search_gifs, search_weather_cities, set_paused, set_screen_off, step_frame, stop_trcc,
@@ -164,6 +165,7 @@ pub fn run() {
             get_bootstrap_state,
             preview_layers,
             apply_theme,
+            auto_layout_widgets,
             delete_theme,
             set_paused,
             set_screen_off,

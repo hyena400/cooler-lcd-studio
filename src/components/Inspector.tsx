@@ -1725,13 +1725,86 @@ export function Inspector({
                     onUpdateLayer({ ...selectedLayer, color: hex } as Layer),
                   )}
 
+                  {selectedLayer.kind !== 'audio_visualizer' && !quotaDial && (
+                    <>
+                      <div className="toggle-row">
+                        <span>{t("Градиент (перелив из 2 цветов)")}</span>
+                        <Toggle
+                          checked={Boolean('color_end' in selectedLayer && selectedLayer.color_end)}
+                          onChange={(checked) =>
+                            onUpdateLayer({
+                              ...selectedLayer,
+                              color_end: checked ? '#A855F7' : null,
+                              ...('thermo_color' in selectedLayer && checked ? { thermo_color: false } : {}),
+                            } as Layer)
+                          }
+                        />
+                      </div>
+
+                      {'color_end' in selectedLayer && selectedLayer.color_end && (
+                        <>
+                          {renderColorPicker(t("Второй цвет градиента"), selectedLayer.color_end, (hex) =>
+                            onUpdateLayer({
+                              ...selectedLayer,
+                              color_end: hex,
+                              ...('thermo_color' in selectedLayer ? { thermo_color: false } : {}),
+                            } as Layer),
+                          )}
+                          <div className="field">
+                            <div className="field-label">
+                              <span>{t("Готовые градиенты")}</span>
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6 }}>
+                              {[
+                                { name: 'Кибер', a: '#38BDF8', b: '#A855F7' },
+                                { name: 'Закат', a: '#FB7185', b: '#FBBF24' },
+                                { name: 'Изумруд', a: '#34D399', b: '#06B6D4' },
+                                { name: 'Аврора', a: '#818CF8', b: '#F472B6' },
+                                { name: 'Огонь', a: '#F97316', b: '#EF4444' },
+                              ].map((g) => (
+                                <button
+                                  key={g.name}
+                                  type="button"
+                                  title={g.name}
+                                  onClick={() =>
+                                    onUpdateLayer({
+                                      ...selectedLayer,
+                                      color: g.a,
+                                      color_end: g.b,
+                                      ...('thermo_color' in selectedLayer ? { thermo_color: false } : {}),
+                                    } as Layer)
+                                  }
+                                  style={{
+                                    height: 22,
+                                    borderRadius: 6,
+                                    border:
+                                      selectedLayer.color.toUpperCase() === g.a &&
+                                      selectedLayer.color_end?.toUpperCase() === g.b
+                                        ? '2px solid var(--text-1)'
+                                        : '1px solid var(--border-subtle)',
+                                    background: `linear-gradient(135deg, ${g.a}, ${g.b})`,
+                                    cursor: 'pointer',
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+
                   {isRegularSensor && (
                     <div className="toggle-row">
                       <span>{t("Менять цвет от нагрева (синий → жёлтый → красный)")}</span>
                       <Toggle
                         checked={Boolean('thermo_color' in selectedLayer && selectedLayer.thermo_color)}
                         onChange={(checked) =>
-                          onUpdateLayer({ ...selectedLayer, thermo_color: checked } as Layer)
+                          onUpdateLayer({
+                            ...selectedLayer,
+                            thermo_color: checked,
+                            ...(checked ? { color_end: null } : {}),
+                          } as Layer)
                         }
                       />
                     </div>

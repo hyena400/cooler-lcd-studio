@@ -48,8 +48,7 @@ mod imp {
     type FnNvmlDeviceGetHandle = unsafe extern "C" fn(u32, *mut *mut c_void) -> c_int;
     type FnNvmlDeviceGetName = unsafe extern "C" fn(*mut c_void, *mut c_char, u32) -> c_int;
     type FnNvmlDeviceGetTemp = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> c_int;
-    type FnNvmlDeviceGetUtil =
-        unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> c_int;
+    type FnNvmlDeviceGetUtil = unsafe extern "C" fn(*mut c_void, *mut NvmlUtilization) -> c_int;
     type FnNvmlDeviceGetMemory = unsafe extern "C" fn(*mut c_void, *mut NvmlMemory) -> c_int;
     type FnNvmlDeviceGetPower = unsafe extern "C" fn(*mut c_void, *mut u32) -> c_int;
 
@@ -90,7 +89,9 @@ mod imp {
                 let init: FnNvmlInit = match GetProcAddress(lib, c"nvmlInit_v2".as_ptr().cast())
                     .or_else(|| GetProcAddress(lib, c"nvmlInit".as_ptr().cast()))
                 {
-                    Some(f) => std::mem::transmute(f),
+                    Some(f) => {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnNvmlInit>(f)
+                    }
                     None => {
                         FreeLibrary(lib);
                         return None;
@@ -98,56 +99,83 @@ mod imp {
                 };
                 let shutdown: FnNvmlShutdown =
                     match GetProcAddress(lib, c"nvmlShutdown".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlShutdown,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
                         }
                     };
-                let get_count: FnNvmlDeviceGetCount = match GetProcAddress(
-                    lib,
-                    c"nvmlDeviceGetCount_v2".as_ptr().cast(),
-                )
-                .or_else(|| GetProcAddress(lib, c"nvmlDeviceGetCount".as_ptr().cast()))
-                {
-                    Some(f) => std::mem::transmute(f),
-                    None => {
-                        FreeLibrary(lib);
-                        return None;
-                    }
-                };
-                let get_handle: FnNvmlDeviceGetHandle = match GetProcAddress(
-                    lib,
-                    c"nvmlDeviceGetHandleByIndex_v2".as_ptr().cast(),
-                )
-                .or_else(|| GetProcAddress(lib, c"nvmlDeviceGetHandleByIndex".as_ptr().cast()))
-                {
-                    Some(f) => std::mem::transmute(f),
-                    None => {
-                        FreeLibrary(lib);
-                        return None;
-                    }
-                };
+                let get_count: FnNvmlDeviceGetCount =
+                    match GetProcAddress(lib, c"nvmlDeviceGetCount_v2".as_ptr().cast())
+                        .or_else(|| GetProcAddress(lib, c"nvmlDeviceGetCount".as_ptr().cast()))
+                    {
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetCount,
+                        >(f),
+                        None => {
+                            FreeLibrary(lib);
+                            return None;
+                        }
+                    };
+                let get_handle: FnNvmlDeviceGetHandle =
+                    match GetProcAddress(lib, c"nvmlDeviceGetHandleByIndex_v2".as_ptr().cast())
+                        .or_else(|| {
+                            GetProcAddress(lib, c"nvmlDeviceGetHandleByIndex".as_ptr().cast())
+                        }) {
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetHandle,
+                        >(f),
+                        None => {
+                            FreeLibrary(lib);
+                            return None;
+                        }
+                    };
                 let get_temp: FnNvmlDeviceGetTemp =
                     match GetProcAddress(lib, c"nvmlDeviceGetTemperature".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetTemp,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
                         }
                     };
                 let get_name: Option<FnNvmlDeviceGetName> =
-                    GetProcAddress(lib, c"nvmlDeviceGetName".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"nvmlDeviceGetName".as_ptr().cast()).map(|f| {
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetName,
+                        >(f)
+                    });
                 let get_util: Option<FnNvmlDeviceGetUtil> =
-                    GetProcAddress(lib, c"nvmlDeviceGetUtilizationRates".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"nvmlDeviceGetUtilizationRates".as_ptr().cast()).map(
+                        |f| {
+                            std::mem::transmute::<
+                                unsafe extern "system" fn() -> isize,
+                                FnNvmlDeviceGetUtil,
+                            >(f)
+                        },
+                    );
                 let get_memory: Option<FnNvmlDeviceGetMemory> =
-                    GetProcAddress(lib, c"nvmlDeviceGetMemoryInfo".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"nvmlDeviceGetMemoryInfo".as_ptr().cast()).map(|f| {
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetMemory,
+                        >(f)
+                    });
                 let get_power: Option<FnNvmlDeviceGetPower> =
-                    GetProcAddress(lib, c"nvmlDeviceGetPowerUsage".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"nvmlDeviceGetPowerUsage".as_ptr().cast()).map(|f| {
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnNvmlDeviceGetPower,
+                        >(f)
+                    });
 
                 if init() != NVML_SUCCESS {
                     FreeLibrary(lib);
@@ -342,8 +370,7 @@ mod imp {
     type FnAdl2AdapterCount = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
     type FnAdl2AdapterInfoGet =
         unsafe extern "C" fn(*mut c_void, *mut AdlAdapterInfo, c_int) -> c_int;
-    type FnAdl2OdnTempGet =
-        unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_int) -> c_int;
+    type FnAdl2OdnTempGet = unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_int) -> c_int;
     type FnAdl2Od5TempGet =
         unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut AdlTemperature) -> c_int;
     type FnAdl2Od5ActivityGet =
@@ -396,7 +423,10 @@ mod imp {
             unsafe {
                 let create: FnAdl2MainCreate =
                     match GetProcAddress(lib, c"ADL2_Main_Control_Create".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnAdl2MainCreate,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -404,25 +434,33 @@ mod imp {
                     };
                 let destroy: FnAdl2MainDestroy =
                     match GetProcAddress(lib, c"ADL2_Main_Control_Destroy".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnAdl2MainDestroy,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
                         }
                     };
-                let get_count: FnAdl2AdapterCount = match GetProcAddress(
-                    lib,
-                    c"ADL2_Adapter_NumberOfAdapters_Get".as_ptr().cast(),
-                ) {
-                    Some(f) => std::mem::transmute(f),
-                    None => {
-                        FreeLibrary(lib);
-                        return None;
-                    }
-                };
+                let get_count: FnAdl2AdapterCount =
+                    match GetProcAddress(lib, c"ADL2_Adapter_NumberOfAdapters_Get".as_ptr().cast())
+                    {
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnAdl2AdapterCount,
+                        >(f),
+                        None => {
+                            FreeLibrary(lib);
+                            return None;
+                        }
+                    };
                 let get_info: FnAdl2AdapterInfoGet =
                     match GetProcAddress(lib, c"ADL2_Adapter_AdapterInfo_Get".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnAdl2AdapterInfoGet,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -430,17 +468,33 @@ mod imp {
                     };
 
                 let pmlog_get: Option<FnAdl2PmLogGet> =
-                    GetProcAddress(lib, c"ADL2_New_QueryPMLogData_Get".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
-                let odn_temp_get: Option<FnAdl2OdnTempGet> =
-                    GetProcAddress(lib, c"ADL2_OverdriveN_Temperature_Get".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
-                let od5_temp_get: Option<FnAdl2Od5TempGet> =
-                    GetProcAddress(lib, c"ADL2_Overdrive5_Temperature_Get".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"ADL2_New_QueryPMLogData_Get".as_ptr().cast()).map(|f| {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnAdl2PmLogGet>(
+                            f,
+                        )
+                    });
+                let odn_temp_get: Option<FnAdl2OdnTempGet> = GetProcAddress(
+                    lib,
+                    c"ADL2_OverdriveN_Temperature_Get".as_ptr().cast(),
+                )
+                .map(|f| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, FnAdl2OdnTempGet>(f)
+                });
+                let od5_temp_get: Option<FnAdl2Od5TempGet> = GetProcAddress(
+                    lib,
+                    c"ADL2_Overdrive5_Temperature_Get".as_ptr().cast(),
+                )
+                .map(|f| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, FnAdl2Od5TempGet>(f)
+                });
                 let od5_activity_get: Option<FnAdl2Od5ActivityGet> =
                     GetProcAddress(lib, c"ADL2_Overdrive5_CurrentActivity_Get".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                        .map(|f| {
+                            std::mem::transmute::<
+                                unsafe extern "system" fn() -> isize,
+                                FnAdl2Od5ActivityGet,
+                            >(f)
+                        });
 
                 let mut ctx: *mut c_void = ptr::null_mut();
                 if create(adl_malloc, 1, &mut ctx) != ADL_OK || ctx.is_null() {
@@ -512,9 +566,7 @@ mod imp {
                         let hotspot = data.sensors[ADL_PMLOG_TEMPERATURE_HOTSPOT];
                         if edge.supported != 0 && edge.value > 0 && edge.value < 140 {
                             out.temp_c = Some(edge.value as f32);
-                        } else if hotspot.supported != 0
-                            && hotspot.value > 0
-                            && hotspot.value < 140
+                        } else if hotspot.supported != 0 && hotspot.value > 0 && hotspot.value < 140
                         {
                             out.temp_c = Some(hotspot.value as f32);
                         }
@@ -609,13 +661,11 @@ mod imp {
 
     type FnCtlInit = unsafe extern "C" fn(*mut CtlInitArgs, *mut *mut c_void) -> u32;
     type FnCtlClose = unsafe extern "C" fn(*mut c_void) -> u32;
-    type FnCtlEnumDevices =
-        unsafe extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> u32;
+    type FnCtlEnumDevices = unsafe extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> u32;
     type FnCtlEnumTempSensors =
         unsafe extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> u32;
     type FnCtlTempGetState = unsafe extern "C" fn(*mut c_void, *mut f64) -> u32;
-    type FnCtlEnumMemModules =
-        unsafe extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> u32;
+    type FnCtlEnumMemModules = unsafe extern "C" fn(*mut c_void, *mut u32, *mut *mut c_void) -> u32;
     type FnCtlMemGetState = unsafe extern "C" fn(*mut c_void, *mut CtlMemState) -> u32;
 
     struct IntelIgclReader {
@@ -640,14 +690,18 @@ mod imp {
 
             unsafe {
                 let init: FnCtlInit = match GetProcAddress(lib, c"ctlInit".as_ptr().cast()) {
-                    Some(f) => std::mem::transmute(f),
+                    Some(f) => {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnCtlInit>(f)
+                    }
                     None => {
                         FreeLibrary(lib);
                         return None;
                     }
                 };
                 let close: FnCtlClose = match GetProcAddress(lib, c"ctlClose".as_ptr().cast()) {
-                    Some(f) => std::mem::transmute(f),
+                    Some(f) => {
+                        std::mem::transmute::<unsafe extern "system" fn() -> isize, FnCtlClose>(f)
+                    }
                     None => {
                         FreeLibrary(lib);
                         return None;
@@ -655,7 +709,10 @@ mod imp {
                 };
                 let enum_devices: FnCtlEnumDevices =
                     match GetProcAddress(lib, c"ctlEnumerateDevices".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnCtlEnumDevices,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -663,7 +720,10 @@ mod imp {
                     };
                 let enum_temps: FnCtlEnumTempSensors =
                     match GetProcAddress(lib, c"ctlEnumTemperatureSensors".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnCtlEnumTempSensors,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
@@ -671,18 +731,29 @@ mod imp {
                     };
                 let temp_get: FnCtlTempGetState =
                     match GetProcAddress(lib, c"ctlTemperatureGetState".as_ptr().cast()) {
-                        Some(f) => std::mem::transmute(f),
+                        Some(f) => std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnCtlTempGetState,
+                        >(f),
                         None => {
                             FreeLibrary(lib);
                             return None;
                         }
                     };
                 let enum_mem: Option<FnCtlEnumMemModules> =
-                    GetProcAddress(lib, c"ctlEnumMemoryModules".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
-                let mem_get: Option<FnCtlMemGetState> =
-                    GetProcAddress(lib, c"ctlMemoryGetState".as_ptr().cast())
-                        .map(|f| std::mem::transmute(f));
+                    GetProcAddress(lib, c"ctlEnumMemoryModules".as_ptr().cast()).map(|f| {
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnCtlEnumMemModules,
+                        >(f)
+                    });
+                let mem_get: Option<FnCtlMemGetState> = GetProcAddress(
+                    lib,
+                    c"ctlMemoryGetState".as_ptr().cast(),
+                )
+                .map(|f| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, FnCtlMemGetState>(f)
+                });
 
                 let mut args = CtlInitArgs {
                     size: std::mem::size_of::<CtlInitArgs>() as u32,
@@ -730,8 +801,7 @@ mod imp {
                             temp_sensor = sensors[0];
                             if let Some(em) = enum_mem {
                                 let mut mc = 0u32;
-                                if em(dev, &mut mc, ptr::null_mut()) == CTL_RESULT_SUCCESS
-                                    && mc > 0
+                                if em(dev, &mut mc, ptr::null_mut()) == CTL_RESULT_SUCCESS && mc > 0
                                 {
                                     let mut mods = vec![ptr::null_mut(); mc as usize];
                                     if em(dev, &mut mc, mods.as_mut_ptr()) == CTL_RESULT_SUCCESS {

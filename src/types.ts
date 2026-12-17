@@ -32,6 +32,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       font_family?: string;
       font_weight?: number;
       color: string;
+      color_end?: string | null;
       label_color: string;
       show_unit: boolean;
       decimals: number;
@@ -63,6 +64,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       font_family?: string;
       font_weight?: number;
       color: string;
+      color_end?: string | null;
       backdrop: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -84,6 +86,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       min_value: number;
       max_value: number;
       color: string;
+      color_end?: string | null;
       track_color: string;
       thermo_color?: boolean;
       backdrop?: boolean;
@@ -100,6 +103,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       font_family?: string;
       font_weight?: number;
       color: string;
+      color_end?: string | null;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -116,6 +120,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       min_value: number;
       max_value: number;
       color: string;
+      color_end?: string | null;
       track_color: string;
       thermo_color?: boolean;
       backdrop?: boolean;
@@ -132,6 +137,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       width: number;
       height: number;
       color: string;
+      color_end?: string | null;
       fill_opacity?: number;
       show_value?: boolean;
       thermo_color?: boolean;
@@ -165,6 +171,7 @@ export type Layer = { locked?: boolean; rotation?: number } & (
       y: number;
       radius: number;
       color: string;
+      color_end?: string | null;
       accent_color?: string | null;
       show_seconds?: boolean;
       show_ticks?: boolean;
@@ -219,6 +226,8 @@ export interface AppSettings {
   game_profile_enabled?: boolean;
   game_theme_id?: string | null;
   weather_city?: string;
+  openrouter_api_key?: string;
+  openrouter_model?: string;
 }
 
 export interface GifResult {

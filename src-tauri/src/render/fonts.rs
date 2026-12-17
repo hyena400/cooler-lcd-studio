@@ -218,15 +218,43 @@ pub(super) fn draw_text_centered_faded(
     hex_color: &str,
     faded: Option<(char, f32)>,
 ) {
+    draw_text_centered_styled(
+        pixmap, text, cx, cy, font_size, family, weight, hex_color, None, faded,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "text rendering primitive with optional gradient and character fade"
+)]
+pub(super) fn draw_text_centered_styled(
+    pixmap: &mut Pixmap,
+    text: &str,
+    cx: f32,
+    cy: f32,
+    font_size: f32,
+    family: &str,
+    weight: u16,
+    hex_color: &str,
+    hex_end: Option<&str>,
+    faded: Option<(char, f32)>,
+) {
     let Some(font) = load_font(family, weight) else {
         return;
     };
 
     let [cr, cg, cb, ca] = parse_hex_color(hex_color);
+    let end_rgba = hex_end
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_hex_color);
     let rgb = [cr, cg, cb];
     let color_alpha = ca as f32 / 255.0;
     let lut = TextColorLut::shared();
     let linear = rgb.map(|channel| lut.linear[channel as usize]);
+    let (total_w, _) = measure_text(text, &font, font_size);
+    let grad_left = cx - total_w * 0.5;
+    let grad_span = total_w.max(1.0);
 
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
@@ -251,17 +279,27 @@ pub(super) fn draw_text_centered_faded(
                 if px < 0 || py < 0 || px >= pw || py >= ph {
                     return;
                 }
+                let (px_rgb, px_linear) = if let Some([er, eg, eb, _]) = end_rgba {
+                    let t = ((px as f32 - grad_left) / grad_span).clamp(0.0, 1.0);
+                    let r = (cr as f32 + (er as f32 - cr as f32) * t).round() as u8;
+                    let g = (cg as f32 + (eg as f32 - cg as f32) * t).round() as u8;
+                    let b = (cb as f32 + (eb as f32 - cb as f32) * t).round() as u8;
+                    let c = [r, g, b];
+                    (c, c.map(|channel| lut.linear[channel as usize]))
+                } else {
+                    (rgb, linear)
+                };
                 let idx = ((py as usize) * (pw as usize) + (px as usize)) * 4;
                 let pixel = &mut data[idx..idx + 4];
                 if pixel[3] == 255 {
                     // Linear-light blending keeps light, thin strokes visible on dark video.
-                    for (dst, src) in pixel[..3].iter_mut().zip(linear) {
+                    for (dst, src) in pixel[..3].iter_mut().zip(px_linear) {
                         *dst = lut.blend(*dst, src, alpha);
                     }
                 } else {
                     // The transparent mask used for layer bounds still needs premultiplied RGBA.
                     let inv = 1.0 - alpha;
-                    for (dst, src) in pixel[..3].iter_mut().zip(rgb) {
+                    for (dst, src) in pixel[..3].iter_mut().zip(px_rgb) {
                         *dst = (src as f32 * alpha + *dst as f32 * inv).round() as u8;
                     }
                     pixel[3] = (255.0 * alpha + pixel[3] as f32 * inv).round() as u8;

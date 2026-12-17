@@ -33,8 +33,8 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, _sen
     return { ...layer, style: shape };
   }
 
-  const { id, sensor_id, color, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
-  const common = { id, sensor_id, color, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color };
+  const { id, sensor_id, color, color_end, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
+  const common = { id, sensor_id, color, color_end, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color };
   const x = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.x + layer.width / 2 : layer.x;
   const y = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.y + layer.height / 2 : layer.y;
   const min_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? 0 : layer.min_value;

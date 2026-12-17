@@ -92,10 +92,12 @@ pub fn stop_trcc_processes() -> usize {
     let mut killed = 0usize;
     for proc_info in sys.processes().values() {
         let low = proc_info.name().to_string_lossy().to_ascii_lowercase();
-        if low == "trcc.exe" || low == "trccservice.exe" || low == "trcc_server.exe" {
-            if proc_info.kill() {
-                killed += 1;
-            }
+        if matches!(
+            low.as_str(),
+            "trcc.exe" | "trccservice.exe" | "trcc_server.exe"
+        ) && proc_info.kill()
+        {
+            killed += 1;
         }
     }
     killed

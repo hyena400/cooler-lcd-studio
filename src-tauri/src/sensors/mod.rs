@@ -418,7 +418,7 @@ impl SensorCollector {
             self.networks.refresh(false);
             let mut rx_bytes: u64 = 0;
             let mut tx_bytes: u64 = 0;
-            for (_iface, data) in self.networks.iter() {
+            for data in self.networks.values() {
                 rx_bytes = rx_bytes.saturating_add(data.received());
                 tx_bytes = tx_bytes.saturating_add(data.transmitted());
             }

@@ -3,6 +3,21 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 export type Language = 'ru' | 'en' | 'zh-CN';
 
 const translations: Record<string, [string, string]> = {
+  "Готовые градиенты": ["Gradient presets", "渐变预设"],
+  "Второй цвет градиента": ["Second gradient color", "渐变第二色"],
+  "Градиент (перелив из 2 цветов)": ["Two-color gradient", "双色渐变"],
+  "Бесплатная модель": ["Free model", "免费模型"],
+  "API-ключ OpenRouter": ["OpenRouter API key", "OpenRouter API 密钥"],
+  "ИИ-расстановка виджетов (OpenRouter)": ["AI widget layout (OpenRouter)", "AI 小组件布局 (OpenRouter)"],
+  "ИИ анализирует фон и расставляет виджеты…": ["AI is analyzing the background and arranging widgets…", "AI 正在分析背景并排列小组件…"],
+  "Расположение возвращено": ["Layout restored", "已恢复布局"],
+  "Готово": ["Done", "完成"],
+  "Тема изменилась. Расстановка отменена.": ["Theme changed. Layout cancelled.", "主题已更改，布局已取消。"],
+  "Вернуть прежнее расположение виджетов": ["Restore the previous widget layout", "恢复之前的小组件布局"],
+  "Вернуть": ["Undo", "撤销"],
+  "Расставить по AI": ["AI layout", "AI 布局"],
+  "Расставляю…": ["Arranging…", "正在排列…"],
+  "Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты": ["Send a background frame to OpenRouter and arrange unlocked widgets", "将背景帧发送到 OpenRouter 并排列未锁定的小组件"],
   "Загрузка Cooler LCD Studio…": ["Loading Cooler LCD Studio…","正在加载 Cooler LCD Studio…"],
   "Загрузка экрана…": ["Loading display…","正在加载屏幕…"],
   "Проверять обновления при запуске": ["Check for updates on startup","启动时检查更新"],

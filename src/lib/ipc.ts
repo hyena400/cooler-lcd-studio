@@ -374,3 +374,15 @@ export async function importBackgroundMedia(path: string): Promise<string> {
   if (!isTauriRuntime()) return path;
   return invoke<string>('import_background_media', { path });
 }
+
+export interface AiLayoutResult {
+  layers: Layer[];
+  model: string;
+}
+
+export async function autoLayoutWidgets(theme: Theme): Promise<AiLayoutResult> {
+  if (!isTauriRuntime()) {
+    return { layers: theme.layers, model: 'demo' };
+  }
+  return invoke<AiLayoutResult>('auto_layout_widgets', { theme });
+}

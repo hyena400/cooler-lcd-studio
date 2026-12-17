@@ -529,7 +529,7 @@ fn extract_tenor_gifs(html: &str, limit: usize) -> Vec<GifResult> {
     while let Some(pos) = rest.find("https://media") {
         let candidate = &rest[pos..];
         let end = candidate
-            .find(|c: char| matches!(c, '"' | '\'' | ' ' | '<' | '>' | '\\' | ')' | '\n' | '\r'))
+            .find(['"', '\'', ' ', '<', '>', '\\', ')', '\n', '\r'])
             .unwrap_or(candidate.len());
         let url = &candidate[..end];
         rest = &candidate[end.max(1)..];
@@ -828,6 +828,36 @@ pub async fn refresh_wireless_batteries(
         let _ = app.emit("sensors-updated", &snap);
     }
     Ok(found)
+}
+
+#[tauri::command]
+pub async fn auto_layout_widgets(
+    theme: Theme,
+    state: State<'_, AppState>,
+) -> AppResult<crate::ai_layout::AiLayoutResult> {
+    let (width, height, api_key, preferred_model) = {
+        let eng = state
+            .engine
+            .lock()
+            .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
+        (
+            eng.latest_status.width.max(240),
+            eng.latest_status.height.max(240),
+            eng.settings.openrouter_api_key.clone(),
+            eng.settings.openrouter_model.clone(),
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::ai_layout::auto_layout_with_openrouter(
+            &theme,
+            width,
+            height,
+            &api_key,
+            &preferred_model,
+        )
+    })
+    .await
+    .map_err(|err| AppError::Theme(format!("Ошибка AI расстановки: {err}")))?
 }
 
 #[tauri::command]

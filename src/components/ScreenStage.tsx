@@ -1,7 +1,7 @@
 import { useLocale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/ipc";
 import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
   BatteryMedium,
@@ -34,6 +34,7 @@ interface ScreenStageProps {
   sensors: SensorSnapshot;
   previewBase64: string | null;
   boxes: LayerBoxes;
+  hiddenQuotaIds: string[];
   onDraggingLayer: (dragging: boolean) => void;
   frameIndex: number;
   totalFrames: number;
@@ -50,6 +51,8 @@ interface ScreenStageProps {
   onUndoAutoLayout?: () => void;
   aiLayoutBusy?: boolean;
   aiLayoutStatus?: string | null;
+  saveState: 'saving' | 'saved' | 'failed';
+  onRetrySave: () => void;
 }
 
 type DragSession =
@@ -144,6 +147,7 @@ export function ScreenStage({
   sensors,
   previewBase64,
   boxes,
+  hiddenQuotaIds,
   onDraggingLayer,
   frameIndex,
   totalFrames,
@@ -160,6 +164,8 @@ export function ScreenStage({
   onUndoAutoLayout,
   aiLayoutBusy,
   aiLayoutStatus,
+  saveState,
+  onRetrySave,
 }: ScreenStageProps) {
   const { t } = useLocale();
   const theme = previewBase64 ? savedTheme : {
@@ -167,7 +173,7 @@ export function ScreenStage({
     layers: savedTheme.layers.map(layer => fitLayer(layer, status.width, status.height)),
   };
   const isInactive = (layer: Layer) => layer.kind === 'music' ? !sensors.music
-    : 'sensor_id' in layer && layer.sensor_id.startsWith('ai.') &&
+    : 'sensor_id' in layer && (layer.sensor_id.startsWith('ai.') || layer.sensor_id.startsWith('battery.')) &&
       !sensors.readings.some(reading => reading.id === layer.sensor_id);
   const widgetBackdrops = previewBase64 ? null : groupWidgetBackdrops(theme.layers.filter(layer => !isInactive(layer)));
   const boundsOf = (layer: Layer) => (!isInactive(layer) && boxes[layer.id]) ||
@@ -186,10 +192,33 @@ export function ScreenStage({
     scale: 1,
   };
 
-  const maxPreviewW = 500;
-  const aspect = status.width / Math.max(1, status.height);
-  const viewW = aspect >= 1 ? maxPreviewW : Math.round(maxPreviewW * aspect);
-  const viewH = Math.round(viewW / aspect);
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
+  const aiButton = useRef<HTMLButtonElement>(null);
+  const centerRef = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState({ width: 500, height: 500 });
+  const hasControls = totalFrames > 1;
+  useLayoutEffect(() => {
+    const center = centerRef.current;
+    if (!center) return;
+    const tools = Array.from(center.children).filter(el => !el.classList.contains('screen-frame'));
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(center).rowGap) || 0;
+      const used = tools.reduce((sum, el) => sum + el.getBoundingClientRect().height + gap, 0);
+      // The bezel adds 10 px of padding and a 1 px border per side.
+      const width = Math.max(1, center.clientWidth - 22);
+      const height = Math.max(1, Math.floor(center.clientHeight - used - 22));
+      setAvailable(old => old.width === width && old.height === height ? old : { width, height });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(center);
+    tools.forEach(el => observer.observe(el));
+    measure();
+    return () => observer.disconnect();
+  }, [hasControls, onAutoLayout !== undefined]);
+
+  const aspect = Math.max(1, status.width) / Math.max(1, status.height);
+  const viewW = Math.min(500, available.width, Math.min(500, available.height) * aspect);
+  const viewH = viewW / aspect;
 
   const toLogicalDelta = (dxPx: number, dyPx: number): [number, number] => {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -689,13 +718,14 @@ export function ScreenStage({
 
   return (
     <main className="stage">
-      <div className="stage-center">
+      <div className="stage-center" ref={centerRef}>
       {onAutoLayout && (
-        <div className="stage-top-bar" style={{ width: viewW + 20 }}>
-          {aiLayoutStatus ? (
-            <span className="ai-layout-status">{aiLayoutStatus}</span>
+        <div className="stage-top-bar" style={{ width: Math.max(330, viewW + 22) }}>
+          {saveState === 'failed' ? (
+            <button type="button" className="btn btn-danger" onClick={onRetrySave}>{t("Повторить сохранение")}</button>
           ) : (
-            <span />
+            <span role="status" title={aiLayoutStatus ?? t("Изменения сохраняются автоматически")}
+              className="ai-layout-status">{aiLayoutStatus || (saveState === 'saved' ? t("Сохранено") : t("Сохранение…"))}</span>
           )}
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             {onUndoAutoLayout && (
@@ -716,7 +746,7 @@ export function ScreenStage({
               className="btn ai-layout-btn"
               onClick={onAutoLayout}
               disabled={aiLayoutBusy || theme.layers.every(layer => layer.locked)}
-              title={t("Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты")}
+              title={theme.layers.every(layer => layer.locked) ? t("Добавьте или разблокируйте виджет") : t("Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты")}
             >
               <Sparkles size={13} className={aiLayoutBusy ? 'spin' : undefined} />
               {aiLayoutBusy ? t("Расставляю…") : t("Расставить по AI")}
@@ -850,6 +880,7 @@ export function ScreenStage({
 
             {/* Hitboxes for every foreground layer */}
             {theme.layers.map((layer) => {
+              if (hiddenQuotaIds.includes(layer.id) && (layer.locked || layer.id !== selectedLayerId)) return null;
               const b = boundsOf(layer);
               const isSelected = layer.id === selectedLayerId;
               const inactive = isInactive(layer);
@@ -870,6 +901,7 @@ export function ScreenStage({
                   {inactive && <text x={b.left + b.width / 2} y={b.top + b.height / 2}
                     fill="#D1D8E5" fontSize={12} textAnchor="middle" dominantBaseline="central" pointerEvents="none">
                     {layer.kind === 'music' ? t('Музыка')
+                      : 'sensor_id' in layer && layer.sensor_id.startsWith('battery.') ? t('Батарея')
                       : layer.kind === 'sensor_value' && layer.label ? layer.label : t('Сенсор')}
                   </text>}
                 </g>
@@ -955,10 +987,33 @@ export function ScreenStage({
           <Type size={13} />
           + {t("Текст")}
         </button>
-        <button type="button" className="dock-btn ai" onClick={() => onAddAiQuotaLayer('chatgpt')}>
-          <Sparkles size={13} />
-          + AI
-        </button>
+        <div className="dock-ai-wrap"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setAiMenuOpen(false);
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              setAiMenuOpen(false);
+              aiButton.current?.focus();
+            }
+          }}>
+          <button type="button" ref={aiButton} className="dock-btn ai" aria-expanded={aiMenuOpen}
+            aria-label={t("Добавить виджет лимитов AI")} onClick={() => setAiMenuOpen(open => !open)}>
+            <Sparkles size={13} />
+            + AI
+          </button>
+          {aiMenuOpen && (
+            <div className="dock-ai-menu" role="group" aria-label={t("Сервис и период лимита")}>
+              {([['chatgpt', 'ChatGPT'], ['antigravity', 'Antigravity'], ['claude', 'Claude']] as const).map(([id, name]) =>
+                <button type="button" key={id} className="dock-btn" onClick={() => {
+                  setAiMenuOpen(false);
+                  onAddAiQuotaLayer(id);
+                  aiButton.current?.focus();
+                }}>{name}</button>
+              )}
+            </div>
+          )}
+        </div>
         <span className="dock-divider" aria-hidden="true" />
         <button
           type="button"

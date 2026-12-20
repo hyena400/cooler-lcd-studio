@@ -1,6 +1,6 @@
 [package]
 name = "cooler-lcd-studio"
-version = "0.2.4"
+version = "0.2.5"
 description = "Windows editor and controller for Thermalright Vision cooler LCD screens"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 nusb = "0.1"
 
 # Image & 2D vector/text compositing
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 tiny-skia = "0.11"
 ab_glyph = "0.2"
 base64 = "0.22"

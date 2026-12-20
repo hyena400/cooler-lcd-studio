@@ -17,15 +17,19 @@ use crate::render::fonts::{
 use crate::sensors::{SensorSnapshot, CLOCK_SENSOR_ID};
 use crate::theme::{AudioVisStyle, BackgroundFit, GaugeStyle, Layer, QuotaShape, Theme};
 
+#[path = "quota_cycle.rs"]
+pub(crate) mod quota_cycle;
+
 const JPEG_QUALITY: u8 = 96;
 
 /// Renders all visible foreground layers onto a transparent premultiplied `Pixmap`
 /// so animated video frames can reuse the rendered overlay between sensor/clock updates.
-pub fn render_overlay(
+pub(crate) fn render_overlay(
     target_width: u32,
     target_height: u32,
     theme: &Theme,
     sensors: &SensorSnapshot,
+    cycle: &quota_cycle::QuotaCycle,
 ) -> AppResult<Pixmap> {
     let mut overlay = Pixmap::new(target_width, target_height).ok_or_else(|| {
         AppError::Render(format!(
@@ -40,6 +44,9 @@ pub fn render_overlay(
         .collect();
     let backdrops = group_backdrops(&layers, sensors, target_height as f32);
     for (layer, backdrop) in layers.iter().zip(&backdrops) {
+        if cycle.draw(&mut overlay, layer, sensors, backdrop.as_ref()) {
+            continue;
+        }
         draw_positioned_layer(&mut overlay, layer, sensors, |pixmap| {
             if let Some((path, color)) = backdrop {
                 fill_backdrop_path(pixmap, path, *color);

@@ -1,0 +1,6 @@
+*.test.mjs
+.wrangler
+index.mjs
+wrangler.jsonc
+*.md
+node_modules

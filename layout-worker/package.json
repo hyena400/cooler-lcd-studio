@@ -1,0 +1,1 @@
+{"name":"cooler-lcd-layout","private":true,"type":"module","scripts":{"test":"node --test"},"dependencies":{"jpeg-js":"^0.4.4"}}

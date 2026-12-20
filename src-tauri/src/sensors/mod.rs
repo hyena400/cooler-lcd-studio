@@ -108,7 +108,7 @@ impl SensorSnapshot {
             "battery.usb_3837_1018" | "battery.usb_3837_4033" => {
                 Some("battery.dev_mchose_a7_v3_ultra")
             }
-            "battery.usb_3837_6045" => Some("battery.dev_mchose_x9"),
+            "battery.usb_3837_6045" | "battery.usb_3837_6044" => Some("battery.dev_mchose_x9"),
             "battery.usb_41e4_2001" => Some("battery.dev_mchose_2_4g_wireless"),
             _ => None,
         };

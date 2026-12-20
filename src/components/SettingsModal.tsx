@@ -37,8 +37,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { t, language, setLanguage } = useLocale();
   const [diag, setDiag] = useState<HardwareDiagnostics | null>(null);
-  const [apiKey, setApiKey] = useState(settings.openrouter_api_key ?? '');
-  const onSave = (value: AppSettings) => saveSettings({ ...value, openrouter_api_key: apiKey.trim() });
+  const onSave = saveSettings;
   const [copiedDiag, setCopiedDiag] = useState(false);
 
   const refreshDiag = () => {
@@ -48,6 +47,17 @@ export function SettingsModal({
   useEffect(() => {
     refreshDiag();
   }, []);
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [onClose]);
 
   const handleCopyDiagnostics = () => {
     if (!diag) return;
@@ -82,7 +92,7 @@ export function SettingsModal({
           }}
         >
           <h2 style={{ margin: 0, fontSize: 15 }}>{t("Настройки")}</h2>
-          <button className="btn btn-icon" onClick={onClose}>
+          <button className="btn btn-icon" aria-label={t("Закрыть")} onClick={onClose}>
             <X size={14} />
           </button>
         </div>
@@ -154,37 +164,7 @@ export function SettingsModal({
             {t("ИИ-расстановка виджетов (OpenRouter)")}
           </h3>
           <div className="card" style={{ gap: 8 }}>
-            <div className="field">
-              <label>{t("API-ключ OpenRouter")}</label>
-              <input
-                type="password"
-                className="input"
-                placeholder="sk-or-v1-..."
-                autoComplete="off"
-                value={apiKey}
-                onChange={e => setApiKey(e.currentTarget.value)}
-                onBlur={(e) => {
-                  const key = e.currentTarget.value.trim();
-                  if (key !== settings.openrouter_api_key) onSave({ ...settings, openrouter_api_key: key });
-                }}
-              />
-            </div>
-            <div className="field">
-              <label>{t("Бесплатная модель")}</label>
-              <select
-                className="select"
-                value={settings.openrouter_model ?? 'openrouter/free'}
-                onChange={(e) =>
-                  onSave({ ...settings, openrouter_model: e.target.value })
-                }
-              >
-                <option value="nvidia/nemotron-3.5-super-vl:free">NVIDIA Nemotron 3.5 Super VL</option>
-                <option value="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free">NVIDIA Nemotron 3 Nano Omni 30B</option>
-                <option value="google/gemma-4-26b-a4b-it:free">Google Gemma 4 26B</option>
-                <option value="google/gemma-4-31b-it:free">Google Gemma 4 31B</option>
-                <option value="openrouter/free">OpenRouter Auto Free</option>
-              </select>
-            </div>
+            <p className="quota-note">{t("Расстановка отправляет один кадр фона без виджетов через Cloudflare в OpenRouter. Ключ не нужен. При недоступности ИИ используется локальная расстановка.")}</p>
           </div>
         </section>
 

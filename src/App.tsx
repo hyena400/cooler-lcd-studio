@@ -57,6 +57,8 @@ export function App() {
   }, [themeToDelete]);
   const [themes, setThemes] = useState<Theme[]>([]);
   const [draft, setDraft] = useState<Theme | null>(null);
+  const settingsQueue = useRef(Promise.resolve());
+  const confirmedSettings = useRef<AppSettings | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [profiles, setProfiles] = useState<DisplayProfile[]>([]);
   const [sensors, setSensors] = useState<SensorSnapshot>({ readings: [] });
@@ -70,6 +72,7 @@ export function App() {
     fullscreen_throttled: false,
     error: null,
   });
+  const [hiddenQuotaIds, setHiddenQuotaIds] = useState<string[]>([]);
   const [boxes, setBoxes] = useState<LayerBoxes>({});
   const [draggingLayer, setDraggingLayer] = useState(false);
   const [previewBase64, setPreviewBase64] = useState<string | null>(null);
@@ -133,6 +136,7 @@ export function App() {
       savedTheme.current = boot.active_theme;
       setThemes(boot.themes);
       setDraft(boot.active_theme);
+      confirmedSettings.current = boot.settings;
       setSettings(boot.settings);
       setProfiles(boot.profiles);
       setSensors(boot.sensors);
@@ -149,6 +153,7 @@ export function App() {
       }
       lastMediaError = payload.media_error;
       setBoxes(payload.boxes);
+      setHiddenQuotaIds(payload.hidden_quota_ids ?? []);
       setPreviewBase64(payload.jpeg_base64);
       setFrameIndex(payload.frame_index);
       setTotalFrames(payload.total_frames);
@@ -195,24 +200,35 @@ export function App() {
     previewFrame.current = null;
   }, []);
 
+  const saveQueue = useRef(Promise.resolve());
+  const pendingSave = useRef<{ theme: Theme; done: Promise<void> } | null>(null);
+  const [failedSave, setFailedSave] = useState<Theme | null>(null);
+  const saveDraft = (theme: Theme): Promise<void> => {
+    if (pendingSave.current?.theme === theme) return pendingSave.current.done;
+    if (theme === savedTheme.current && !pendingSave.current) return Promise.resolve();
+    const done = saveQueue.current.then(async () => {
+      try {
+        const updated = await applyTheme(theme);
+        savedTheme.current = theme;
+        setThemes(updated);
+        setFailedSave(null);
+      } catch (reason) {
+        setFailedSave(theme);
+        if (currentDraft.current === theme) void previewLayers(theme.id, null).catch(reportError);
+        throw reason;
+      } finally {
+        if (pendingSave.current?.theme === theme) pendingSave.current = null;
+      }
+    });
+    pendingSave.current = { theme, done };
+    saveQueue.current = done.catch(() => {});
+    return done;
+  };
+
   useEffect(() => {
     if (!draft || draggingLayer || themeToDelete || draft === savedTheme.current) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      applyTheme(draft).then((updatedList) => {
-        if (!cancelled) {
-          savedTheme.current = draft;
-          setThemes(updatedList);
-        }
-      }).catch(reason => {
-        void previewLayers(draft.id, null).catch(reportError);
-        reportError(reason);
-      });
-    }, 120);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    const timer = window.setTimeout(() => run(() => saveDraft(draft)), 120);
+    return () => window.clearTimeout(timer);
   }, [draft, draggingLayer, themeToDelete]);
 
   if (!draft || !settings) {
@@ -225,7 +241,7 @@ export function App() {
   }
 
   const patchTheme = (patch: Partial<Theme>) => {
-    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setDraft((prev) => (prev?.id === draft.id ? { ...prev, ...patch } : prev));
   };
 
   const handleUpdateLayer = (updated: Layer) => {
@@ -303,12 +319,13 @@ export function App() {
         };
         break;
       case 'battery': {
-        const firstBat = sensors.readings.find((r) => r.id.startsWith('battery.'));
+        const devices = sensors.readings.filter(r => r.id.startsWith('battery.'));
+        const firstBat = devices.find(r => !draft.layers.some(l => 'sensor_id' in l && l.sensor_id === r.id)) ?? devices[0];
         layer = {
           kind: 'ring_gauge',
           id,
-          sensor_id: firstBat?.id ?? 'battery.gamepad_1',
-          label: firstBat ? firstBat.name.replace(/^🔋\s*/, '') : 'Устройство',
+          sensor_id: firstBat?.id ?? 'battery.unassigned',
+          label: firstBat ? firstBat.name.replace(/^(?:🔋|🖱️?|⌨️?|🎧|🎮)\s*/, '') : t('Батарея'),
           style: 'horseshoe',
           x: cx,
           y: cy,
@@ -483,8 +500,15 @@ export function App() {
     if (!themeToDelete || deletingTheme) return;
     setDeletingTheme(true);
     try {
+      if (draft.id !== themeToDelete.id) await saveDraft(draft);
+      await saveQueue.current;
       const remaining = await deleteTheme(themeToDelete.id);
       setThemes(remaining);
+      setSettings(prev => prev ? {
+        ...prev,
+        carousel_theme_ids: prev.carousel_theme_ids?.filter(id => id !== themeToDelete.id),
+        ...(prev.game_theme_id === themeToDelete.id ? { game_theme_id: null, game_profile_enabled: false } : {}),
+      } : prev);
       if (draft.id === themeToDelete.id && remaining[0]) {
         const replacement = remaining[0];
         savedTheme.current = replacement;
@@ -522,6 +546,7 @@ export function App() {
   const handleImportTrcc = async () => {
     const path = await pickTrccFile();
     if (!path) return;
+    await saveDraft(draft);
     const imported = await importTrccTheme(path);
     savedTheme.current = imported;
     setDraft(imported);
@@ -530,10 +555,12 @@ export function App() {
   };
 
   const handleExportTheme = async () => {
+    await saveDraft(draft);
     await exportThemeFile(draft.id, draft.name);
   };
 
   const handleImportThemeJson = async () => {
+    await saveDraft(draft);
     const imported = await importThemeFile();
     if (!imported) return;
     savedTheme.current = imported;
@@ -558,15 +585,23 @@ export function App() {
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
-    setSettings(await updateSettings(next));
+    setSettings(next);
+    const save = settingsQueue.current.then(async () => {
+      try {
+        const updated = await updateSettings(next);
+        confirmedSettings.current = updated;
+        setSettings(current => current === next ? updated : current);
+      } catch (reason) {
+        setSettings(current => current === next ? confirmedSettings.current : current);
+        throw reason;
+      }
+    });
+    settingsQueue.current = save.catch(() => {});
+    await save;
   };
 
   const handleAutoLayout = async () => {
     if (!draft || aiLayoutBusy || draft.layers.every(layer => layer.locked)) return;
-    if (!settings.openrouter_api_key?.trim()) {
-      setShowSettings(true);
-      return;
-    }
     setAiLayoutBusy(true);
     showLayoutStatus(t("ИИ анализирует фон и расставляет виджеты…"));
     try {
@@ -579,7 +614,7 @@ export function App() {
       setAiUndoSnapshot({ before: draft, after });
       setDraft(prev => prev === draft ? after : prev);
       const shortModel = result.model.split('/').pop()?.replace(':free', '') ?? 'AI';
-      showLayoutStatus(`${t("Готово")} (${shortModel})`, 5000);
+      showLayoutStatus(shortModel === "local" ? t("ИИ недоступен. Применена локальная расстановка.") : `${t("Готово")} (${shortModel})`, 5000);
     } catch (reason) {
       if (currentDraft.current !== draft) {
         showLayoutStatus('');
@@ -587,7 +622,6 @@ export function App() {
       }
       const msg = String(reason).replace(/^Error:\s*/, '');
       showLayoutStatus(msg, 7000);
-      if (msg.includes('API-ключ')) setShowSettings(true);
     } finally {
       setAiLayoutBusy(false);
     }
@@ -672,11 +706,17 @@ export function App() {
           onSelectLayer={setSelectedLayerId}
           onToggleLayerLock={layer => handleUpdateLayer({ ...layer, locked: !layer.locked })}
           onDeleteLayer={handleDeleteLayer}
-          onSelectTheme={(t) => {
-            setDraft(t);
-            setSelectedLayerId(t.layers[0]?.id ?? BACKGROUND_LAYER_ID);
-          }}
-          onCreateTheme={() => setShowCreatePreset(true)}
+          onSelectTheme={theme => run(async () => {
+            if (theme.id === draft.id) return;
+            await saveDraft(draft);
+            if (currentDraft.current !== draft) return;
+            setDraft(theme);
+            setSelectedLayerId(theme.layers[0]?.id ?? BACKGROUND_LAYER_ID);
+          })}
+          onCreateTheme={() => run(async () => {
+            await saveDraft(draft);
+            setShowCreatePreset(true);
+          })}
           onDeleteTheme={setThemeToDelete}
           onImportTrcc={() => run(handleImportTrcc)}
           onExportTheme={() => run(handleExportTheme)}
@@ -689,6 +729,7 @@ export function App() {
           sensors={sensors}
           previewBase64={previewBase64}
           boxes={boxes}
+          hiddenQuotaIds={hiddenQuotaIds}
           onDraggingLayer={setDraggingLayer}
           frameIndex={frameIndex}
           totalFrames={totalFrames}
@@ -703,11 +744,14 @@ export function App() {
           onAddAiQuotaLayer={handleAddAiQuotaLayer}
           onAutoLayout={() => run(handleAutoLayout)}
           onUndoAutoLayout={aiUndoSnapshot?.after === draft ? handleUndoAutoLayout : undefined}
+          saveState={failedSave === draft ? 'failed' : draft === savedTheme.current ? 'saved' : 'saving'}
+          onRetrySave={() => run(() => saveDraft(draft))}
           aiLayoutBusy={aiLayoutBusy}
           aiLayoutStatus={aiLayoutStatus}
         />
 
         <Inspector
+          key={draft.id + "/" + selectedLayerId}
           theme={draft}
           screenWidth={status.width}
           screenHeight={status.height}

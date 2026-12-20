@@ -119,7 +119,7 @@ pub fn device_emoji(kind: &str) -> &'static str {
 }
 
 pub fn classify_device_kind(vid: u16, pid: u16, name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
+    let lower = name.to_lowercase();
     if vid == 0x054C
         || lower.contains("gamepad")
         || lower.contains("controller")
@@ -337,52 +337,60 @@ pub fn scan_all_wireless_batteries() -> Vec<WirelessBattery> {
     let fresh: Vec<WirelessBattery> = Vec::new();
 
     if let Ok(mut slot) = shared_batteries().lock() {
-        let mut merged: Vec<CachedBattery> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
-        // Update existing devices in stable order; keep transient misses up to MAX_MISSED_POLLS
-        for prev in slot.iter() {
-            if let Some(updated) = fresh.iter().find(|f| f.id == prev.battery.id) {
-                seen.insert(updated.id.clone());
-                merged.push(CachedBattery {
-                    battery: updated.clone(),
-                    missed: 0,
-                });
-            } else if prev.missed + 1 < max_missed_polls_for(&prev.battery.kind) {
-                seen.insert(prev.battery.id.clone());
-                merged.push(CachedBattery {
-                    battery: prev.battery.clone(),
-                    missed: prev.missed + 1,
-                });
-            }
-        }
-        // Append any newly discovered devices
-        for item in &fresh {
-            if seen.insert(item.id.clone()) {
-                merged.push(CachedBattery {
-                    battery: item.clone(),
-                    missed: 0,
-                });
-            }
-        }
+        let merged = merge_readings(&slot, &fresh);
         *slot = merged;
         return slot.iter().map(|c| c.battery.clone()).collect();
     }
     fresh
 }
 
+fn merge_readings(slot: &[CachedBattery], fresh: &[WirelessBattery]) -> Vec<CachedBattery> {
+    let mut merged: Vec<CachedBattery> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    // Update existing devices in stable order; keep transient misses up to MAX_MISSED_POLLS
+    for prev in slot.iter() {
+        if let Some(updated) = fresh.iter().find(|f| f.id == prev.battery.id) {
+            seen.insert(updated.id.clone());
+            merged.push(CachedBattery {
+                battery: updated.clone(),
+                missed: 0,
+            });
+        } else if prev.missed + 1 < max_missed_polls_for(&prev.battery.kind) {
+            seen.insert(prev.battery.id.clone());
+            merged.push(CachedBattery {
+                battery: WirelessBattery {
+                    charging: false,
+                    ..prev.battery.clone()
+                },
+                missed: prev.missed + 1,
+            });
+        }
+    }
+    // Append any newly discovered devices
+    for item in fresh {
+        if seen.insert(item.id.clone()) {
+            merged.push(CachedBattery {
+                battery: item.clone(),
+                missed: 0,
+            });
+        }
+    }
+    merged
+}
+
 fn slugify(raw: &str) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
+        if ch.is_alphanumeric() {
+            slug.extend(ch.to_lowercase());
             last_dash = false;
         } else if !last_dash && !slug.is_empty() {
             slug.push('_');
             last_dash = true;
         }
-        if slug.len() >= 28 {
+        if slug.chars().count() >= 28 {
             break;
         }
     }
@@ -1343,6 +1351,40 @@ mod tests {
         let job = move || drop(guard);
         drop(job);
         assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn missed_reports_stop_charging_then_expire_and_reconnect() {
+        for kind in ["mouse", "keyboard", "headset", "gamepad"] {
+            let mut item = WirelessBattery {
+                id: "battery.test".into(),
+                kind: kind.into(),
+                percent: 23.,
+                name: "Test".into(),
+                source: "USB".into(),
+                charging: true,
+            };
+            let mut list = merge_readings(&[], std::slice::from_ref(&item));
+            assert!(list[0].battery.charging);
+            for _ in 1..max_missed_polls_for(kind) {
+                list = merge_readings(&list, &[]);
+                assert_eq!(list[0].battery.percent, 23.);
+                assert!(!list[0].battery.charging);
+            }
+            assert!(merge_readings(&list, &[]).is_empty());
+            item.percent = 96.;
+            let again = merge_readings(&list, &[item.clone(), item]);
+            assert_eq!(again.len(), 1);
+            assert_eq!(again[0].missed, 0);
+            assert_eq!(again[0].battery.percent, 96.);
+        }
+    }
+
+    #[test]
+    fn recognizes_non_latin_device_names() {
+        assert_eq!(classify_device_kind(0, 0, "МЫШЬ"), "mouse");
+        assert_ne!(slugify("Наушники"), slugify("Клавиатура"));
+        assert_ne!(slugify("耳机"), slugify("键盘"));
     }
 
     #[test]

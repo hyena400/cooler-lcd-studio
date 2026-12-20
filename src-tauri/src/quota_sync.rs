@@ -36,7 +36,7 @@ pub fn spawn(
                 continue;
             }
             let Ok(state) = engine.lock() else { return };
-            let has_ai_layer = state.active_theme.layers.iter().any(|layer| match layer {
+            let has_ai_layer = state.displayed_layers().iter().any(|layer| match layer {
                 crate::theme::Layer::SensorValue { sensor_id, .. }
                 | crate::theme::Layer::RingGauge { sensor_id, .. }
                 | crate::theme::Layer::BarGauge { sensor_id, .. } => sensor_id.starts_with("ai."),

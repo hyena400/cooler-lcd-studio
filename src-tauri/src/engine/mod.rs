@@ -43,6 +43,7 @@ pub struct DisplayStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewPayload {
     pub boxes: LayerBoxes,
+    pub hidden_quota_ids: Vec<String>,
     pub media_error: Option<String>,
     pub jpeg_base64: String,
     pub frame_index: usize,
@@ -54,6 +55,7 @@ pub struct PreviewPayload {
 /// Shared mutable state controlled by Tauri commands and read by the engine loop.
 pub struct EngineSharedState {
     pub active_theme: Theme,
+    automatic_layers: Option<Vec<Layer>>,
     pub preview_layers: Option<Vec<Layer>>,
     pub preview_dirty: bool,
     pub display_thread: Option<std::thread::Thread>,
@@ -68,12 +70,19 @@ pub struct EngineSharedState {
 }
 
 impl EngineSharedState {
+    pub(crate) fn displayed_layers(&self) -> &[Layer] {
+        self.automatic_layers
+            .as_deref()
+            .unwrap_or(&self.active_theme.layers)
+    }
+
     pub fn new(active_theme: Theme, settings: AppSettings) -> Self {
         let default_profile = resolve_profile(7, 2);
         let paused = settings.paused;
         let screen_off = settings.screen_off;
         Self {
             active_theme,
+            automatic_layers: None,
             preview_layers: None,
             preview_dirty: false,
             display_thread: None,
@@ -133,7 +142,7 @@ pub fn spawn_engine(
             let (show_music, demand) = sensor_shared
                 .lock()
                 .map(|state| {
-                    let layers = &state.active_theme.layers;
+                    let layers = state.displayed_layers();
                     let show_music = layers
                         .iter()
                         .any(|layer| matches!(layer, Layer::Music { .. }));
@@ -186,6 +195,7 @@ pub fn spawn_engine(
             state.display_thread = Some(std::thread::current());
         }
         let mut boxes = LayerBoxes::new();
+        let mut cycle = crate::render::canvas::quota_cycle::QuotaCycle::default();
         let mut transport: Option<Box<dyn DisplayTransport>> = None;
         let mut last_reconnect = Instant::now() - RECONNECT_INTERVAL;
         let mut last_send = Instant::now() - KEEPALIVE_INTERVAL;
@@ -385,6 +395,10 @@ pub fn spawn_engine(
                 None
             };
 
+            if editor_open {
+                override_theme_cache = None;
+            }
+            let editor_theme_id = theme.id.clone();
             if let Some(target_id) = auto_theme_id.filter(|id| id != &theme.id) {
                 let cached = override_theme_cache
                     .as_ref()
@@ -403,6 +417,11 @@ pub fn spawn_engine(
             }
             let theme_switched = theme.id != prev_effective_theme_id;
             if theme_switched {
+                cycle = Default::default();
+                if let Ok(mut state) = shared.lock() {
+                    state.automatic_layers =
+                        (theme.id != editor_theme_id).then(|| theme.layers.clone());
+                }
                 prev_effective_theme_id = theme.id.clone();
             }
 
@@ -520,9 +539,15 @@ pub fn spawn_engine(
             }
             if preview_dirty || render_dirty || bg_reloaded {
                 boxes = measure_layers(&theme, &sensors, width, height);
+                cycle.measure(&theme, &sensors, width, height);
             }
+            let quota_tick = cycle.tick(started_at.elapsed().as_millis() as u64);
+            theme
+                .layers
+                .retain(|l| !cycle.hidden.iter().any(|id| id == l.id()));
             let clock_tick = clock_fading && tick_start >= next_clock_frame;
-            let needs_redraw = should_advance
+            let needs_redraw = quota_tick
+                || should_advance
                 || clock_tick
                 || preview_dirty
                 || bg_reloaded
@@ -593,6 +618,7 @@ pub fn spawn_engine(
                                 };
                                 let payload = PreviewPayload {
                                     boxes: boxes.clone(),
+                                    hidden_quota_ids: cycle.hidden.clone(),
                                     media_error: media_error.clone(),
                                     jpeg_base64: base64::engine::general_purpose::STANDARD
                                         .encode(&preview_jpeg),
@@ -621,7 +647,8 @@ pub fn spawn_engine(
                     std::thread::park_timeout(Duration::from_millis(25));
                     continue;
                 }
-                let overlay_stale = render_dirty
+                let overlay_stale = quota_tick
+                    || render_dirty
                     || preview_dirty
                     || bg_reloaded
                     || clock_tick
@@ -629,7 +656,7 @@ pub fn spawn_engine(
                         .as_ref()
                         .is_none_or(|(ow, oh, _)| *ow != width || *oh != height);
                 if overlay_stale {
-                    cached_overlay = render_overlay(width, height, &theme, &sensors)
+                    cached_overlay = render_overlay(width, height, &theme, &sensors, &cycle)
                         .ok()
                         .map(|pixmap| (width, height, pixmap));
                 }
@@ -687,7 +714,8 @@ pub fn spawn_engine(
                             }
 
                             let should_emit_preview = editor_open
-                                && (preview_dirty
+                                && (quota_tick
+                                    || preview_dirty
                                     || bg_reloaded
                                     || frame_step != 0
                                     || last_preview_emit.elapsed() >= PREVIEW_EMIT_INTERVAL);
@@ -706,6 +734,7 @@ pub fn spawn_engine(
                                 };
                                 let payload = PreviewPayload {
                                     boxes: boxes.clone(),
+                                    hidden_quota_ids: cycle.hidden.clone(),
                                     media_error: media_error.clone(),
                                     jpeg_base64: base64::engine::general_purpose::STANDARD
                                         .encode(&preview_jpeg),
@@ -773,6 +802,11 @@ fn is_night_hour(start_hour: u8, end_hour: u8) -> bool {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(time.as_mut_ptr());
         time.assume_init().wHour as u8
     };
+    in_hour_range(hour, start_hour, end_hour)
+}
+
+#[cfg(any(windows, test))]
+fn in_hour_range(hour: u8, start_hour: u8, end_hour: u8) -> bool {
     if start_hour == end_hour {
         return false;
     }
@@ -780,6 +814,15 @@ fn is_night_hour(start_hour: u8, end_hour: u8) -> bool {
         hour >= start_hour || hour < end_hour
     } else {
         hour >= start_hour && hour < end_hour
+    }
+}
+
+#[test]
+fn night_intervals_handle_midnight_and_boundaries() {
+    for h in 0..24 {
+        assert_eq!(in_hour_range(h, 22, 7), !(7..22).contains(&h));
+        assert_eq!(in_hour_range(h, 10, 16), (10..16).contains(&h));
+        assert!(!in_hour_range(h, 8, 8));
     }
 }
 

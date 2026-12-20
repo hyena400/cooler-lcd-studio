@@ -128,18 +128,25 @@ pub fn delete_theme(theme_id: String, state: State<'_, AppState>) -> AppResult<V
         .map_err(|_| AppError::Theme("engine lock poisoned".into()))?;
     store.delete_theme(&theme_id)?;
     let themes = store.list_themes()?;
+    let mut settings = eng.settings.clone();
+    settings.carousel_theme_ids.retain(|id| id != &theme_id);
+    if settings.game_theme_id.as_ref() == Some(&theme_id) {
+        settings.game_theme_id = None;
+        settings.game_profile_enabled = false;
+    }
     if eng.active_theme.id == theme_id {
         let replacement = themes
             .first()
             .ok_or_else(|| AppError::Theme("no replacement theme".into()))?;
-        let mut settings = eng.settings.clone();
         settings.active_theme_id = replacement.id.clone();
-        store.save_settings(&settings)?;
-        eng.settings = settings;
         eng.active_theme = replacement.clone();
         eng.preview_layers = None;
         eng.media_dirty = true;
         eng.render_dirty = true;
+    }
+    if settings != eng.settings {
+        store.save_settings(&settings)?;
+        eng.settings = settings;
     }
     Ok(themes)
 }
@@ -426,6 +433,7 @@ pub fn import_theme_json(path: String, state: State<'_, AppState>) -> AppResult<
         .lock()
         .map_err(|_| AppError::Theme("store lock poisoned".into()))?;
     let existing = store.list_themes()?;
+    crate::theme::migrate_legacy_sensor_ids(&mut theme);
     theme.id = imported_id(&theme.name, &existing);
     store.save_theme(&theme)?;
 
@@ -446,7 +454,7 @@ pub fn import_theme_json(path: String, state: State<'_, AppState>) -> AppResult<
 pub async fn import_background_media(path: String, app: AppHandle) -> AppResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+        use std::hash::Hasher;
         use std::io::Read;
 
         let src = Path::new(&path);
@@ -466,14 +474,15 @@ pub async fn import_background_media(path: String, app: AppHandle) -> AppResult<
             return Ok(path);
         }
 
-        let meta = std::fs::metadata(src)?;
+        let mut file = std::fs::File::open(src)?;
         let mut hasher = DefaultHasher::new();
-        meta.len().hash(&mut hasher);
-        if let Ok(mut f) = std::fs::File::open(src) {
-            let mut head = [0u8; 4096];
-            if let Ok(n) = f.read(&mut head) {
-                head[..n].hash(&mut hasher);
+        let mut buffer = [0u8; 65536];
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
             }
+            hasher.write(&buffer[..n]);
         }
         let stem = src
             .file_stem()
@@ -483,15 +492,26 @@ pub async fn import_background_media(path: String, app: AppHandle) -> AppResult<
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .take(40)
             .collect::<String>();
-        let stem = if stem.is_empty() { "media".into() } else { stem };
+        let stem = if stem.is_empty() {
+            "media".into()
+        } else {
+            stem
+        };
         let ext = src
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("bin")
             .to_ascii_lowercase();
-        let dest = media_dir.join(format!("{:012x}-{stem}.{ext}", hasher.finish() & 0xFFFF_FFFF_FFFF));
-        if !dest.is_file() {
-            std::fs::copy(src, &dest)?;
+        let dest = media_dir.join(format!(
+            "{:012x}-{stem}.{ext}",
+            hasher.finish() & 0xFFFF_FFFF_FFFF
+        ));
+        if !dest.is_file() || dest.metadata()?.len() != file.metadata()?.len() {
+            use std::io::Seek;
+            file.rewind()?;
+            let mut temp = tempfile::NamedTempFile::new_in(&media_dir)?;
+            std::io::copy(&mut file, temp.as_file_mut())?;
+            temp.persist(&dest).map_err(|e| e.error)?;
         }
         Ok(dest.to_string_lossy().into_owned())
     })
@@ -790,11 +810,10 @@ pub async fn refresh_wireless_batteries(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::sensors::battery::WirelessBattery>> {
-    let found = tauri::async_runtime::spawn_blocking(
-        crate::sensors::battery::scan_all_wireless_batteries,
-    )
-    .await
-    .map_err(|err| AppError::Theme(format!("Ошибка поиска устройств: {err}")))?;
+    let found =
+        tauri::async_runtime::spawn_blocking(crate::sensors::battery::scan_all_wireless_batteries)
+            .await
+            .map_err(|err| AppError::Theme(format!("Ошибка поиска устройств: {err}")))?;
     let snapshot = if let Ok(mut eng) = state.engine.lock() {
         eng.latest_sensors
             .readings
@@ -835,7 +854,7 @@ pub async fn auto_layout_widgets(
     theme: Theme,
     state: State<'_, AppState>,
 ) -> AppResult<crate::ai_layout::AiLayoutResult> {
-    let (width, height, api_key, preferred_model) = {
+    let (width, height) = {
         let eng = state
             .engine
             .lock()
@@ -843,18 +862,10 @@ pub async fn auto_layout_widgets(
         (
             eng.latest_status.width.max(240),
             eng.latest_status.height.max(240),
-            eng.settings.openrouter_api_key.clone(),
-            eng.settings.openrouter_model.clone(),
         )
     };
     tauri::async_runtime::spawn_blocking(move || {
-        crate::ai_layout::auto_layout_with_openrouter(
-            &theme,
-            width,
-            height,
-            &api_key,
-            &preferred_model,
-        )
+        crate::ai_layout::auto_layout_with_openrouter(&theme, width, height)
     })
     .await
     .map_err(|err| AppError::Theme(format!("Ошибка AI расстановки: {err}")))?

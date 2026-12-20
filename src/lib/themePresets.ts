@@ -229,7 +229,7 @@ export function buildThemeFromPreset(
         makeValue(`clk-${ts}`, CLOCK_SENSOR_ID, w * 0.5, h * 0.13, fsLg * 0.9, '#F8FAFC', false),
         makeRing(`cpu-${ts}`, 'cpu.temp', w * 0.28, h * 0.54, r, '#FFB020', 'circle', false),
         makeRing(`gpu-${ts}`, 'gpu.temp', w * 0.72, h * 0.54, r, '#7AD3FF', 'circle', false),
-        makeValue(`ram-${ts}`, 'ram.usage', w * 0.5, h * 0.89, fsMd * 0.88, '#5EE3A8', false),
+        makeValue(`ram-${ts}`, 'ram.load', w * 0.5, h * 0.89, fsMd * 0.88, '#5EE3A8', false),
       ];
       break;
     }
@@ -256,7 +256,7 @@ export function buildThemeFromPreset(
         makeValue(`wth-${ts}`, 'weather.temp', w * 0.78, h * 0.13, fsMd, '#F4EFE6', false),
         makeBar(`b-cpu-${ts}`, 'cpu.load', 'CPU', bx, h * 0.32, barW, barH, '#FFB020'),
         makeBar(`b-gpu-${ts}`, 'gpu.load', 'GPU', bx, h * 0.50, barW, barH, '#7AD3FF'),
-        makeBar(`b-ram-${ts}`, 'ram.usage', 'RAM', bx, h * 0.68, barW, barH, '#5EE3A8'),
+        makeBar(`b-ram-${ts}`, 'ram.load', 'RAM', bx, h * 0.68, barW, barH, '#5EE3A8'),
         makeValue(`cput-${ts}`, 'cpu.temp', w * 0.26, h * 0.88, fsMd, '#FFB020', false),
         makeValue(`gput-${ts}`, 'gpu.temp', w * 0.74, h * 0.88, fsMd, '#7AD3FF', false),
       ];
@@ -359,7 +359,7 @@ export function buildThemeFromPreset(
         makeValue(`clk-${ts}`, CLOCK_SENSOR_ID, sx, h * 0.16, fsMd * 1.0, '#F8FAFC', true),
         makeValue(`cput-${ts}`, 'cpu.temp', sx, h * 0.40, fsMd * 0.92, '#FFB020', true),
         makeValue(`gput-${ts}`, 'gpu.temp', sx, h * 0.62, fsMd * 0.92, '#7AD3FF', true),
-        makeValue(`ram-${ts}`, 'ram.usage', sx, h * 0.84, fsMd * 0.92, '#5EE3A8', true),
+        makeValue(`ram-${ts}`, 'ram.load', sx, h * 0.84, fsMd * 0.92, '#5EE3A8', true),
       ];
       break;
     }

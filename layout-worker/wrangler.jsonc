@@ -1,0 +1,12 @@
+{
+  "name": "cooler-lcd-layout",
+  "main": "index.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "ratelimits": [
+    {"name":"PER_IP","namespace_id":"4101","simple":{"limit":4,"period":60}},
+    {"name":"SHARED","namespace_id":"4102","simple":{"limit":12,"period":60}}
+  ]
+}

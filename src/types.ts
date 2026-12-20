@@ -226,8 +226,6 @@ export interface AppSettings {
   game_profile_enabled?: boolean;
   game_theme_id?: string | null;
   weather_city?: string;
-  openrouter_api_key?: string;
-  openrouter_model?: string;
 }
 
 export interface GifResult {
@@ -305,6 +303,7 @@ export type LayerBoxes = Record<string, LayerBox>;
 
 export interface PreviewPayload {
   boxes: LayerBoxes;
+  hidden_quota_ids?: string[];
   media_error: string | null;
   jpeg_base64: string;
   frame_index: number;

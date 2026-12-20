@@ -45,14 +45,16 @@ impl WeatherReader {
         if city_changed {
             self.city = trimmed.to_string();
             self.last_fetch = None;
-            if let Ok(mut slot) = self.latest.lock() {
-                *slot = None;
-            }
+            // A response for the old city may still arrive on the worker thread.
+            self.latest = Arc::new(Mutex::new(None));
         }
 
-        let needs_fetch = self
-            .last_fetch
-            .is_none_or(|t| t.elapsed() >= REFRESH_INTERVAL);
+        let interval = if self.latest.lock().is_ok_and(|s| s.is_some()) {
+            REFRESH_INTERVAL
+        } else {
+            Duration::from_secs(60)
+        };
+        let needs_fetch = self.last_fetch.is_none_or(|t| t.elapsed() >= interval);
         if needs_fetch
             && self
                 .inflight
@@ -124,10 +126,11 @@ $out | ConvertTo-Json -Compress
         return None;
     }
     let raw = String::from_utf8_lossy(&output.stdout);
-    let val: serde_json::Value = serde_json::from_str(raw.trim().trim_start_matches('\u{feff}')).ok()?;
+    let val: serde_json::Value =
+        serde_json::from_str(raw.trim().trim_start_matches('\u{feff}')).ok()?;
     let temp = val.get("temp")?.as_f64()? as f32;
     let code = val.get("code")?.as_i64().unwrap_or(0) as i32;
-    let summary = format!("{:.0}°C", temp);
+    let summary = format!("{}°C", temp.round() as i32);
     Some(WeatherReading {
         temp_c: temp,
         code,
@@ -138,4 +141,26 @@ $out | ConvertTo-Json -Compress
 #[cfg(not(windows))]
 fn fetch_open_meteo(_city: &str) -> Option<WeatherReading> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_city_response_cannot_replace_the_new_forecast() {
+        let mut reader = WeatherReader::new();
+        reader.city = "London".into();
+        reader
+            .inflight
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let old = Arc::clone(&reader.latest);
+        assert!(reader.sample("Paris").is_none());
+        *old.lock().unwrap() = Some(WeatherReading {
+            temp_c: 5.,
+            code: 1,
+            summary: "5°C".into(),
+        });
+        assert!(reader.sample("Paris").is_none());
+        assert!(reader.sample("").is_none());
+    }
 }

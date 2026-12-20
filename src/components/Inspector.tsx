@@ -126,6 +126,7 @@ export function Inspector({
   const [gifResults, setGifResults] = useState<GifResult[]>([]);
   const [gifBusy, setGifBusy] = useState(false);
   const [gifError, setGifError] = useState<string | null>(null);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [scanningBatteries, setScanningBatteries] = useState(false);
   const [citySuggestions, setCitySuggestions] = useState<CitySuggestion[]>([]);
   const [cityMenuOpen, setCityMenuOpen] = useState(false);
@@ -307,7 +308,11 @@ export function Inspector({
     if (scanningBatteries) return;
     setScanningBatteries(true);
     try {
-      await refreshWirelessBatteries();
+      setScanMessage(null);
+      const devices = await refreshWirelessBatteries();
+      setScanMessage(devices.length ? t("Найдено устройств — {count}", { count: String(devices.length) }) : t("Проверьте питание и подключение устройства."));
+    } catch {
+      setScanMessage(t("Не удалось обновить заряд. Повторите поиск."));
     } finally {
       setScanningBatteries(false);
     }
@@ -665,7 +670,13 @@ export function Inspector({
                         <select
                           className="select"
                           value={quotaLayer.sensor_id}
-                          onChange={(e) => onUpdateLayer({ ...quotaLayer, sensor_id: e.target.value })}
+                          onChange={(e) => {
+                            const names: Record<string, string> = { chatgpt: 'ChatGPT', antigravity: 'Antigravity', claude: 'Claude' };
+                            const sensor_id = e.target.value;
+                            const automaticLabel = quotaLayer.label === names[quotaLayer.sensor_id.split('.')[1]];
+                            onUpdateLayer({ ...quotaLayer, sensor_id,
+                              label: automaticLabel ? names[sensor_id.split('.')[1]] : quotaLayer.label });
+                          }}
                         >
                           {[
                             ['chatgpt', 'ChatGPT'],
@@ -843,6 +854,10 @@ export function Inspector({
                       </button>
                     </div>
 
+                    {scanMessage && <p className="quota-note" role="status">{scanMessage}</p>}
+                    {!batterySensors.some(r => r.id === selectedLayer.sensor_id) && batterySensors.length > 0 && (
+                      <p className="quota-note">{t("Выберите устройство из списка. Пока нет данных, виджет виден только в редакторе.")}</p>
+                    )}
                     {batterySensors.length > 0 ? (
                       <div className="field">
                         <div className="field-label">
@@ -925,7 +940,7 @@ export function Inspector({
                     )}
 
                     <p className="quota-note" style={{ margin: 0 }}>
-                      {t("Заряд и статус зарядки обновляются автоматически раз в минуту (поддерживаются Bluetooth, XInput и 2.4 ГГц донглы).")}
+                      {t("USB и геймпады проверяются каждые 5 секунд, Bluetooth — раз в минуту. Пока устройство спит, отображается последний заряд.")}
                     </p>
                   </section>
                 )}
@@ -1125,63 +1140,9 @@ export function Inspector({
                       </div>
                     </div>
 
-                    {selectedLayer.sensor_id === 'weather.temp' && (
-                      <div className="field">
-                        <div className="field-label">
-                          <span>{t("Город для виджета Погоды")}</span>
-                        </div>
-                        <input
-                          className="input"
-                          value={weatherCity}
-                          placeholder={t("Например: Москва или London")}
-                          onChange={(e) => onChangeWeatherCity(e.target.value)}
-                        />
-                        <p className="quota-note" style={{ margin: 0 }}>
-                          {t("Обновляется автоматически каждые 15 минут (Open-Meteo).")}
-                        </p>
-                      </div>
-                    )}
-
-                    <div className="field">
-                      <div className="field-label">
-                        <span>{t("Вид погоды")}</span>
-                      </div>
-                      <div className="segmented">
-                        <button
-                          type="button"
-                          className={`btn ${selectedLayer.kind === 'sensor_value' && !selectedLayer.backdrop ? 'active' : ''}`}
-                          onClick={() =>
-                            onUpdateLayer({
-                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
-                              backdrop: false,
-                            })
-                          }
-                        >
-                          {t("Строка")}
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn ${selectedLayer.kind === 'sensor_value' && selectedLayer.backdrop ? 'active' : ''}`}
-                          onClick={() =>
-                            onUpdateLayer({
-                              ...reshapeSensorWidget(selectedLayer, 'value', ''),
-                              backdrop: true,
-                            })
-                          }
-                        >
-                          {t("Карточка")}
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn ${selectedLayer.kind === 'ring_gauge' ? 'active' : ''}`}
-                          onClick={() =>
-                            onUpdateLayer(reshapeSensorWidget(selectedLayer, 'circle', ''))
-                          }
-                        >
-                          {t("Кольцо")}
-                        </button>
-                      </div>
-                    </div>
+                    <button className="btn" type="button" onClick={() => setTab('style')}>
+                      {t("Выбрать форму и цвет")}
+                    </button>
 
                     {selectedLayer.kind === 'sensor_value' && (
                       <div className="toggle-row">
@@ -1430,7 +1391,7 @@ export function Inspector({
                               reshapeSensorWidget(
                                 selectedLayer,
                                 shape,
-                                reading?.name ?? 'CPU',
+                                reading?.name ?? (isBatteryWidget ? t('Батарея') : 'CPU'),
                               ),
                             );
                           }}
@@ -1447,6 +1408,7 @@ export function Inspector({
                     <div className="card-header">
                       <h3 className="card-title">{t("Как выглядит виджет AI")}</h3>
                     </div>
+                    <p className="quota-note">{t("Если виджеты разных ИИ перекрываются на 60% или больше, они показываются по очереди. Каждый виден 5 секунд. Если доступен только один, он остаётся на экране.")}</p>
                     <div className="shape-grid">
                       {(
                         [

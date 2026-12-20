@@ -1,5 +1,6 @@
+import { useRef } from 'react';
 import { useLocale } from "../lib/i18n";
-import { Download, Moon, Power, Settings, Sun } from 'lucide-react';
+import { CircleHelp, Download, Moon, Power, Settings, Sun } from 'lucide-react';
 import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
@@ -32,6 +33,7 @@ export function TopBar({
   onOpenSettings,
 }: TopBarProps) {
   const { t } = useLocale();
+  const help = useRef<HTMLDialogElement>(null);
   return (
     <header className="topbar">
       <div className="topbar-left">
@@ -52,19 +54,38 @@ export function TopBar({
       </div>
 
       <div className="topbar-center">
-        <div className="status-pill tabular" title={t(status.error ?? 'Подключено')}>
-          <span className={`status-dot ${status.connected ? 'ok' : ''}`} />
-          <span>{status.model_name}</span>
-          <span>·</span>
-          <span>
-            {status.width}×{status.height}
-          </span>
-          <span>·</span>
-          <span>{screenOff ? t("Выкл") : `${Math.round(status.fps)} FPS`}</span>
-        </div>
+        <button type="button" className="status-pill tabular" onClick={onOpenSettings}
+          title={status.connected ? t("Настройки") : t("Проверьте USB-кабель и закройте TRCC. Нажмите для диагностики.")}>
+          <span className={`status-dot ${status.connected && !screenOff ? 'ok' : ''}`} />
+          {status.connected ? (
+            <>
+              <span>{status.model_name}</span>
+              {!status.model_name.includes(`${status.width}×${status.height}`) && (
+                <span>{status.width}×{status.height}</span>
+              )}
+              <span>·</span>
+              <span>{screenOff ? t("Выкл") : status.paused ? t("Пауза") : `${Math.round(status.fps)} FPS`}</span>
+            </>
+          ) : <span>{t("СЖО не подключена · Предпросмотр")}</span>}
+        </button>
       </div>
 
       <div className="topbar-right">
+        <button type="button" className="btn" aria-label={t("Как начать")} title={t("Как начать")}
+          onClick={() => help.current?.showModal()}>
+          <CircleHelp size={15} /><span className="help-label">{t("Как начать")}</span>
+        </button>
+        <dialog ref={help} className="modal quick-help" aria-labelledby="quick-help-title">
+          <h2 id="quick-help-title">{t("Как настроить экран СЖО")}</h2>
+          <ol>
+            <li><b>{t("Темы")}</b><p>{t("Откройте «Темы» слева и выберите «Создать тему». Начните с шаблона или оставьте только часы.")}</p></li>
+            <li><b>{t("Фон")}</b><p>{t("Нажмите «Фон» под экраном. Справа выберите цвет, фото, GIF или видео. Там же меняются яркость и поворот.")}</p></li>
+            <li><b>{t("Виджеты")}</b><p>{t("Добавьте виджет снизу. Выберите его на экране и перетащите. Замок слева фиксирует положение, а форму и цвет можно менять справа.")}</p></li>
+            <li><b>{t("Сохранение")}</b><p>{t("Правки сохраняются автоматически. Для копии откройте «Темы» и нажмите «Сохранить тему в файл». Фон хранится отдельно.")}</p></li>
+          </ol>
+          <p className="help-note">{t("Пунктирные рамки видны только в редакторе. Музыка появляется при воспроизведении, батарея и лимиты — когда есть данные.")}</p>
+          <form method="dialog"><button className="btn btn-primary">{t("Понятно")}</button></form>
+        </dialog>
         {updateInfo?.update_available && (
           <button
             className="btn btn-ok"

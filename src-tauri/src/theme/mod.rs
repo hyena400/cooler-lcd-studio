@@ -635,14 +635,6 @@ pub struct AppSettings {
     pub game_theme_id: Option<String>,
     #[serde(default)]
     pub weather_city: String,
-    #[serde(default)]
-    pub openrouter_api_key: String,
-    #[serde(default = "default_openrouter_model")]
-    pub openrouter_model: String,
-}
-
-fn default_openrouter_model() -> String {
-    "openrouter/free".into()
 }
 
 impl Default for AppSettings {
@@ -668,8 +660,6 @@ impl Default for AppSettings {
             game_profile_enabled: false,
             game_theme_id: None,
             weather_city: String::new(),
-            openrouter_api_key: String::new(),
-            openrouter_model: default_openrouter_model(),
         }
     }
 }
@@ -720,7 +710,7 @@ impl ThemeStore {
                     if let Ok(mut theme) =
                         serde_json::from_str::<Theme>(raw.trim_start_matches('\u{feff}'))
                     {
-                        migrate_legacy_battery_ids(&mut theme);
+                        migrate_legacy_sensor_ids(&mut theme);
                         themes.push(theme);
                     }
                 }
@@ -762,7 +752,7 @@ fn write_json_atomically(path: &std::path::Path, value: &impl Serialize) -> AppR
     Ok(())
 }
 
-fn migrate_legacy_battery_ids(theme: &mut Theme) {
+pub(crate) fn migrate_legacy_sensor_ids(theme: &mut Theme) {
     for layer in &mut theme.layers {
         let sensor_id = match layer {
             Layer::SensorValue { sensor_id, .. }
@@ -772,6 +762,7 @@ fn migrate_legacy_battery_ids(theme: &mut Theme) {
             _ => continue,
         };
         let migrated = match sensor_id.as_str() {
+            "ram.usage" => Some("ram.load"),
             "battery.usb_3837_1018" | "battery.usb_3837_4033" => {
                 Some("battery.dev_mchose_a7_v3_ultra")
             }
@@ -832,6 +823,25 @@ mod tests {
 
         store.delete_theme("custom-cyber").expect("delete");
         assert_eq!(store.list_themes().expect("list final").len(), 1);
+    }
+
+    #[test]
+    fn old_ram_and_battery_widgets_keep_working_after_reload() {
+        let tmp = tempdir().unwrap();
+        let store = ThemeStore::new(tmp.path().to_path_buf()).unwrap();
+        let mut theme = Theme::default_starter();
+        for (old, new) in [
+            ("ram.usage", "ram.load"),
+            ("battery.usb_3837_6044", "battery.dev_mchose_x9"),
+            ("battery.usb_3837_6045", "battery.dev_mchose_x9"),
+            ("battery.usb_41e4_2001", "battery.dev_mchose_2_4g_wireless"),
+        ] {
+            let Layer::RingGauge { sensor_id, .. } = &mut theme.layers[0] else { panic!() };
+            *sensor_id = old.into();
+            store.save_theme(&theme).unwrap();
+            let saved = store.list_themes().unwrap();
+            assert!(matches!(&saved[0].layers[0], Layer::RingGauge {sensor_id, ..} if sensor_id == new));
+        }
     }
 
     #[test]

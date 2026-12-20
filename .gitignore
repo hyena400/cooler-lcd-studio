@@ -26,3 +26,7 @@ Thumbs.db
 *.pfx
 *.pem
 ai_quota.json
+
+.wrangler/
+.dev.vars*
+.vercel/

@@ -1,7 +1,6 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
@@ -11,14 +10,6 @@ use crate::media::decoder::load_media;
 use crate::render::canvas::compose_frame;
 use crate::sensors::{SensorSnapshot, CLOCK_SENSOR_ID};
 use crate::theme::{BackgroundSource, Layer, QuotaShape, Theme};
-
-const FALLBACK_MODELS: &[&str] = &[
-    "nvidia/nemotron-3.5-super-vl:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "openrouter/free",
-    "google/gemma-4-26b-a4b-it:free",
-    "google/gemma-4-31b-it:free",
-];
 
 #[derive(Debug, Serialize)]
 pub struct AiLayoutResult {
@@ -130,142 +121,78 @@ fn sanitize_subject_box(raw: [f32; 4]) -> [f32; 4] {
     [x1, y1, x2, y2]
 }
 
-fn query_vision_scene(
-    jpeg_bytes: &[u8],
-    api_key: &str,
-    preferred_model: &str,
-) -> AppResult<(VisionSceneAnalysis, String)> {
-    let key = api_key.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(AppError::Theme(
-            "Укажите OpenRouter API-ключ в Настройках".into(),
-        ));
+const LAYOUT_URL: &str = "https://cooler-lcd-layout.layout-worker.workers.dev/v1/layout";
+
+fn query_vision_scene(jpeg: &[u8]) -> Option<VisionSceneAnalysis> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("curl.exe");
+        cmd.creation_flags(0x0800_0000);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("curl");
+    let mut child = cmd
+        .args([
+            "-q",
+            "-fs",
+            "--connect-timeout",
+            "6",
+            "--max-time",
+            "32",
+            "-A",
+            "Cooler-LCD-Studio/0.2.5 (Windows; thermal display)",
+            "--max-filesize",
+            "4096",
+            "-H",
+            "Content-Type: image/jpeg",
+            "--data-binary",
+            "@-",
+            LAYOUT_URL,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let sent = child.stdin.take()?.write_all(jpeg);
+    let out = child.wait_with_output().ok()?;
+    sent.ok()?;
+    if !out.status.success() {
+        return None;
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
+    let mut scene = extract_json_object(std::str::from_utf8(&out.stdout).ok()?)?;
+    scene.subject_box = sanitize_subject_box(scene.subject_box);
+    Some(scene)
+}
 
-    let prompt = "Analyze this PC AIO cooler LCD background image.\n\
-        1) Find the bounding box of the MAIN FOCAL SUBJECT (character's face & upper body, person, mascot, or central logo) in normalized 0.0..1.0 coordinates [x_min, y_min, x_max, y_max] where (0,0) is top-left and (1,1) is bottom-right. Make the box tight around the important character/face so HUD widgets can be placed in the remaining margin space without covering the face/subject!\n\
-        2) Pick 2 vibrant, high-contrast HUD accent hex colors (#RRGGBB) that harmonize with the artwork.\n\
-        3) Set \"backdrop\": true if the background has bright or detailed textures.\n\
-        Return ONLY raw JSON (no markdown, no explanation): {\"subject_box\":[0.35,0.06,0.86,0.92],\"primary_color\":\"#FF6B9D\",\"secondary_color\":\"#7AD3FF\",\"backdrop\":true}";
-
-    let mut models: Vec<String> = Vec::new();
-    let pref = preferred_model.trim();
-    if !pref.is_empty() {
-        models.push(pref.to_string());
+// Keep the busiest part of the wallpaper clear when cloud analysis is unavailable.
+fn local_scene(image: &RgbaImage) -> VisionSceneAnalysis {
+    let gray = DynamicImage::ImageRgba8(image.clone())
+        .thumbnail(96, 96)
+        .to_luma8();
+    let (w, h) = gray.dimensions();
+    let (mut moment, mut weight, mut brightness) = (0., 0., 0.);
+    for (x, y, p) in gray.enumerate_pixels() {
+        brightness += p[0] as f32;
+        let edge = p[0].abs_diff(gray.get_pixel(x.saturating_sub(1), y)[0]) as f32
+            + p[0].abs_diff(gray.get_pixel(x, y.saturating_sub(1))[0]) as f32;
+        moment += edge * x as f32;
+        weight += edge;
     }
-    for &m in FALLBACK_MODELS {
-        if !models.iter().any(|x| x == m) {
-            models.push(m.to_string());
-        }
+    let center = if weight > 0. {
+        moment / weight / w as f32
+    } else {
+        0.5
+    };
+    VisionSceneAnalysis {
+        subject_box: sanitize_subject_box([center - 0.21, 0.12, center + 0.21, 0.85]),
+        primary_color: None,
+        secondary_color: None,
+        backdrop: Some(brightness > (w * h) as f32 * 135. || weight > (w * h) as f32 * 24.),
     }
-
-    let mut last_err = String::from("Все бесплатные модели OpenRouter сейчас заняты");
-
-    for model in &models {
-        let payload = serde_json::json!({
-            "model": model,
-            "temperature": 0.1,
-            "max_tokens": 500,
-            "reasoning": { "enabled": false },
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": prompt },
-                        { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
-                    ]
-                }
-            ]
-        });
-
-        // curl reads the auth header from stdin, never from the process command line.
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut tmp_file = tempfile::NamedTempFile::new()?;
-        tmp_file.write_all(payload.to_string().as_bytes())?;
-        let mut data = std::ffi::OsString::from("@");
-        data.push(tmp_file.path());
-        #[cfg(windows)]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            let mut cmd = Command::new("curl.exe");
-            cmd.creation_flags(0x0800_0000);
-            cmd
-        };
-        #[cfg(not(windows))]
-        let mut cmd = Command::new("curl");
-        let mut child = cmd
-            .args([
-                "-q",
-                "-sS",
-                "--connect-timeout",
-                "8",
-                "--max-time",
-                "18",
-                "https://openrouter.ai/api/v1/chat/completions",
-                "-H",
-                "@-",
-                "-H",
-                "Content-Type: application/json",
-                "-H",
-                "HTTP-Referer: https://github.com/hyena400/cooler-lcd-studio",
-                "-H",
-                "X-Title: Cooler LCD Studio",
-                "--data-binary",
-            ])
-            .arg(data)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let sent = child
-            .stdin
-            .take()
-            .ok_or_else(|| AppError::Theme("OpenRouter stdin".into()))
-            .and_then(|mut pipe| Ok(writeln!(pipe, "Authorization: Bearer {key}")?));
-        let out = child.wait_with_output()?;
-        sent?;
-        if !out.status.success() {
-            return Err(AppError::Theme(format!(
-                "OpenRouter: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-        let body = String::from_utf8_lossy(&out.stdout);
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
-            continue;
-        };
-        if let Some(err_msg) = json
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            if matches!(json["error"]["code"].as_u64(), Some(401 | 402 | 403 | 429)) {
-                return Err(AppError::Theme(format!("OpenRouter: {err_msg}")));
-            }
-            last_err = format!("{model}: {err_msg}");
-            continue;
-        }
-        let content = json
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("");
-        if let Some(mut parsed) = extract_json_object(content) {
-            parsed.subject_box = sanitize_subject_box(parsed.subject_box);
-            let used = json
-                .get("model")
-                .and_then(|m| m.as_str())
-                .unwrap_or(model)
-                .to_string();
-            return Ok((parsed, used));
-        }
-    }
-
-    Err(AppError::Theme(format!("AI расстановка: {last_err}")))
 }
 
 fn is_dial_layer(layer: &Layer) -> bool {
@@ -513,8 +440,6 @@ pub fn auto_layout_with_openrouter(
     theme: &Theme,
     width: u32,
     height: u32,
-    api_key: &str,
-    preferred_model: &str,
 ) -> AppResult<AiLayoutResult> {
     if theme.layers.iter().all(Layer::locked) {
         return Ok(AiLayoutResult {
@@ -523,8 +448,11 @@ pub fn auto_layout_with_openrouter(
         });
     }
 
-    let (_bg_rgba, jpeg_bytes) = render_transformed_background(theme, width, height)?;
-    let (scene, used_model) = query_vision_scene(&jpeg_bytes, api_key, preferred_model)?;
+    let (bg, jpeg_bytes) = render_transformed_background(theme, width, height)?;
+    let (scene, used_model) = match query_vision_scene(&jpeg_bytes) {
+        Some(scene) => (scene, "OpenRouter".into()),
+        None => (local_scene(&bg), "local".into()),
+    };
 
     let layers = compose_designer_hud_layout(theme, width as f32, height as f32, &scene);
     Ok(AiLayoutResult {
@@ -1063,13 +991,28 @@ mod tests {
     }
 
     #[test]
-    fn invalid_api_headers_rejected_locally() {
-        for key in ["", " ", "fake\r\nsecond-header", "fake key"] {
-            assert!(query_vision_scene(&[], key, "")
-                .unwrap_err()
-                .to_string()
-                .contains("API-ключ"));
+    fn offline_scene_tracks_contrast_and_handles_plain_backgrounds() {
+        let mut bg = RgbaImage::new(80, 60);
+        let plain = local_scene(&bg);
+        assert!(plain.subject_box[0] < 0.5 && plain.subject_box[2] > 0.5);
+        for y in 0..60 {
+            bg.put_pixel(65, y, image::Rgba([255; 4]));
         }
+        assert!(local_scene(&bg).subject_box[0] > 0.5);
+    }
+
+    #[test]
+    #[ignore = "sends a synthetic frame to the shared layout service"]
+    fn shared_layout_smoke() {
+        let mut bg = image::RgbImage::new(320, 240);
+        for x in 145..265 {
+            for y in 40..190 {
+                bg.put_pixel(x, y, image::Rgb([250, 120, 40]));
+            }
+        }
+        let mut jpeg = vec![];
+        JpegEncoder::new(&mut jpeg).encode_image(&bg).unwrap();
+        assert!(query_vision_scene(&jpeg).is_some());
     }
 
     #[test]
@@ -1130,14 +1073,8 @@ mod tests {
             theme.name,
             theme.layers.len()
         );
-        let res = auto_layout_with_openrouter(
-            &theme,
-            320,
-            240,
-            &settings.openrouter_api_key,
-            &settings.openrouter_model,
-        )
-        .expect("OpenRouter auto layout failed");
+        let res =
+            auto_layout_with_openrouter(&theme, 320, 240).expect("OpenRouter auto layout failed");
         println!(
             "AI LAYOUT SUCCEEDED with model: {} ({} layers)",
             res.model,

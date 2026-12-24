@@ -144,7 +144,7 @@ fn query_vision_scene(jpeg: &[u8]) -> Option<VisionSceneAnalysis> {
             "--max-time",
             "32",
             "-A",
-            "Cooler-LCD-Studio/0.2.5 (Windows; thermal display)",
+            concat!("Cooler-LCD-Studio/", env!("CARGO_PKG_VERSION"), " (Windows; thermal display)"),
             "--max-filesize",
             "4096",
             "-H",

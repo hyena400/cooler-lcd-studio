@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLocale } from "../lib/i18n";
-import { reshapeSensorWidget, ringFontSize } from '../lib/layerBounds';
+import { reshapeSensorWidget, ringFontSize, sensorScaleMax } from '../lib/layerBounds';
 import {
   downloadGifBackground,
   refreshWirelessBatteries,
@@ -336,9 +336,9 @@ export function Inspector({
           <div className="tab-bar" role="tablist">
             {(
               [
-                ['values', t("Что показать")],
-                ['style', t("Внешний вид")],
-                ['position', t("Положение")],
+                ['values', t("Данные")],
+                ['style', t("Стиль")],
+                ['position', t("Позиция")],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -715,10 +715,10 @@ export function Inspector({
                     {quotaDial && (
                       <section className="card">
                         <div className="card-header">
-                          <h3 className="card-title">{t("Дневной лимит (%)")}</h3>
+                          <h3 className="card-title">{t("Остаток лимита (%)")}</h3>
                           <Toggle
                             checked={quotaLayer.show_percent !== false}
-                            ariaLabel={t("Показывать проценты дневного лимита")}
+                            ariaLabel={t("Показывать остаток лимита")}
                             onChange={(checked) =>
                               onUpdateLayer({ ...quotaLayer, show_percent: checked })
                             }
@@ -727,7 +727,7 @@ export function Inspector({
                         {quotaLayer.show_percent !== false && (
                           <div className="field">
                             <div className="field-label">
-                              <span>{t("Размер больших цифр")}</span>
+                              <span>{t("Размер цифр")}</span>
                               <span className="field-value tabular">
                                 {Math.round(quotaLayer.font_size)} px
                               </span>
@@ -895,19 +895,19 @@ export function Inspector({
                       </div>
                     ) : (
                       <p className="quota-note" style={{ margin: 0 }}>
-                        {t("Устройства пока не найдены. Нажмите «Найти» — поддерживаются Bluetooth, XInput-геймпады и 2.4 ГГц донглы (MCHOSE, Logitech, Razer, SteelSeries, Sony, Compx).")}
+                        {t("Устройства не найдены. Включите устройство, проверьте Bluetooth или USB-приёмник и нажмите «Найти».")}
                       </p>
                     )}
 
                     <div className="field">
                       <div className="field-label">
-                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
+                        <span>{t("Подпись")}</span>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <input
                           className="input"
                           value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
-                          placeholder={t("Пусто — без подписи")}
+                          placeholder={t("Без подписи")}
                           onChange={(e) =>
                             onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
                           }
@@ -998,13 +998,13 @@ export function Inspector({
 
                     <div className="field">
                       <div className="field-label">
-                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
+                        <span>{t("Подпись")}</span>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <input
                           className="input"
                           value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
-                          placeholder={t("Пусто — без подписи")}
+                          placeholder={t("Без подписи")}
                           onChange={(e) =>
                             onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
                           }
@@ -1082,14 +1082,12 @@ export function Inspector({
                 {isRegularSensor && 'sensor_id' in selectedLayer && (
                   <section className="card">
                     <div className="card-header">
-                      <h3 className="card-title">{t("Какой датчик показывать")}</h3>
+                      <h3 className="card-title">{t("Датчик компьютера")}</h3>
                     </div>
 
                     <div className="field">
-                      <div className="field-label">
-                        <span>{t("Датчик компьютера")}</span>
-                      </div>
                       <select
+                        aria-label={t("Датчик компьютера")}
                         className="select"
                         value={selectedLayer.sensor_id}
                         onChange={(e) => {
@@ -1098,7 +1096,11 @@ export function Inspector({
                           onUpdateLayer({
                             ...selectedLayer,
                             sensor_id: nextId,
-                            ...('label' in selectedLayer && reading
+                            ...('max_value' in selectedLayer && reading
+                              ? { min_value: 0, max_value: sensorScaleMax(reading.unit) }
+                              : {}),
+                            ...('label' in selectedLayer && reading &&
+                              selectedLayer.label === nonAiSensors.find(r => r.id === selectedLayer.sensor_id)?.name
                               ? { label: reading.name }
                               : {}),
                           } as Layer);
@@ -1112,33 +1114,53 @@ export function Inspector({
                       </select>
                     </div>
 
-                    <div className="field">
-                      <div className="field-label">
-                        <span>{t("Свой текст / подпись (можно оставить пустым)")}</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <input
-                          className="input"
-                          value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
-                          placeholder={t("Пусто — без подписи")}
-                          onChange={(e) =>
-                            onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
-                          }
-                        />
-                        {'label' in selectedLayer && selectedLayer.label && (
-                          <button
-                            type="button"
-                            className="btn btn-icon"
-                            title={t("Убрать текст")}
-                            onClick={() =>
-                              onUpdateLayer({ ...selectedLayer, label: '' } as Layer)
+                    {(selectedLayer.kind !== 'ring_gauge' || selectedLayer.show_percent !== false) && (
+                      <div className="field">
+                        <div className="field-label">
+                          <span>{t("Подпись")}</span>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <input
+                            className="input"
+                            value={'label' in selectedLayer ? (selectedLayer.label ?? '') : ''}
+                            placeholder={t("Без подписи")}
+                            onChange={(e) =>
+                              onUpdateLayer({ ...selectedLayer, label: e.target.value } as Layer)
                             }
-                          >
-                            <X size={13} />
-                          </button>
-                        )}
+                          />
+                          {'label' in selectedLayer && selectedLayer.label && (
+                            <button
+                              type="button"
+                              className="btn btn-icon"
+                              title={t("Убрать текст")}
+                              onClick={() =>
+                                onUpdateLayer({ ...selectedLayer, label: '' } as Layer)
+                              }
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
+
+                    {(selectedLayer.kind === 'ring_gauge' || selectedLayer.kind === 'bar_gauge') &&
+                      !['%', '°C'].includes(nonAiSensors.find(r => r.id === selectedLayer.sensor_id)?.unit ?? '%') && (
+                        <label className="field">
+                          <span className="field-label">{t("Максимум шкалы")}</span>
+                          <input type="number" min={selectedLayer.min_value + 1} className="input"
+                            key={selectedLayer.sensor_id + ':' + selectedLayer.max_value}
+                            defaultValue={selectedLayer.max_value}
+                            onBlur={e => {
+                              const max = e.currentTarget.valueAsNumber;
+                              if (Number.isFinite(max) && max > selectedLayer.min_value) {
+                                if (max !== selectedLayer.max_value) onUpdateLayer({ ...selectedLayer, max_value: max });
+                              } else e.currentTarget.value = String(selectedLayer.max_value);
+                            }}
+                            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                          />
+                        </label>
+                      )}
 
                     <button className="btn" type="button" onClick={() => setTab('style')}>
                       {t("Выбрать форму и цвет")}
@@ -1391,7 +1413,7 @@ export function Inspector({
                               reshapeSensorWidget(
                                 selectedLayer,
                                 shape,
-                                reading?.name ?? (isBatteryWidget ? t('Батарея') : 'CPU'),
+                                reading?.unit ?? '',
                               ),
                             );
                           }}
@@ -1406,7 +1428,7 @@ export function Inspector({
                 {quotaLayer && (
                   <section className="card">
                     <div className="card-header">
-                      <h3 className="card-title">{t("Как выглядит виджет AI")}</h3>
+                      <h3 className="card-title">{t("Форма индикатора")}</h3>
                     </div>
                     <p className="quota-note">{t("Если виджеты разных ИИ перекрываются на 60% или больше, они показываются по очереди. Каждый виден 5 секунд. Если доступен только один, он остаётся на экране.")}</p>
                     <div className="shape-grid">

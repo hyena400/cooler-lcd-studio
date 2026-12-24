@@ -25,7 +25,16 @@ export function ringFontSize(layer: Extract<Layer, { kind: 'ring_gauge' }>) {
   return Math.min(Math.max(8, layer.font_size ?? inner * 0.72), Math.max(8, Math.min(72, inner * 0.95)));
 }
 
-export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, _sensorName: string): SensorLayer {
+export function sensorScaleMax(unit: string) {
+  switch (unit) {
+    case 'MHz': return 6000;
+    case 'W': return 600;
+    case 'GB': return 64;
+    default: return 100;
+  }
+}
+
+export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, unit: string): SensorLayer {
   if (shape === 'value' && layer.kind === 'sensor_value') return layer;
   if (shape === 'bar' && layer.kind === 'bar_gauge') return layer;
   if (shape === 'sparkline' && layer.kind === 'sparkline') return layer;
@@ -38,7 +47,7 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, _sen
   const x = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.x + layer.width / 2 : layer.x;
   const y = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.y + layer.height / 2 : layer.y;
   const min_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? 0 : layer.min_value;
-  const max_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? 100 : layer.max_value;
+  const max_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? sensorScaleMax(unit) : layer.max_value;
   const track_color = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? '#FFFFFF24' : layer.track_color;
   const fontSize = layer.kind === 'sensor_value' ? layer.font_size
     : layer.kind === 'ring_gauge' ? ringFontSize(layer)
@@ -148,7 +157,10 @@ export function getLayerContentBounds(layer: Layer): Bounds {
       const height = Math.min(Math.max(36, Math.min(112, layer.font_size * 3.8)), width * 0.48);
       return { left: layer.x - width / 2, top: layer.y - height / 2, width, height };
     }
-    case 'bar_gauge':
+    case 'bar_gauge': {
+      const caption = layer.label?.trim() ? 19 : 0;
+      return { left: layer.x, top: layer.y - caption, width: layer.width, height: layer.height + caption };
+    }
     case 'sparkline':
       return {
         left: layer.x,

@@ -14,7 +14,10 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
+  Gauge,
+  LayoutGrid,
+  LoaderCircle,
+  Lock,
   Type,
 } from 'lucide-react';
 import {
@@ -172,6 +175,7 @@ export function ScreenStage({
     ...savedTheme,
     layers: savedTheme.layers.map(layer => fitLayer(layer, status.width, status.height)),
   };
+  const layoutLocked = theme.layers.every(layer => layer.locked);
   const isInactive = (layer: Layer) => layer.kind === 'music' ? !sensors.music
     : 'sensor_id' in layer && (layer.sensor_id.startsWith('ai.') || layer.sensor_id.startsWith('battery.')) &&
       !sensors.readings.some(reading => reading.id === layer.sensor_id);
@@ -480,7 +484,9 @@ export function ScreenStage({
       const alert = reading && reading.category !== 'ai'
         && (reading.unit === '%' || reading.unit === '°C') && reading.value > 90;
       const progressColor = alert ? '#FF4D58' : layer.color;
-      const caption = layer.label?.trim() || reading?.name;
+      const caption = layer.label?.trim();
+      const valueText = !reading ? '—' : !layer.sensor_id.startsWith('battery.') && reading.display_text
+        ? reading.display_text : reading.value.toFixed(reading.unit === 'GB' ? 1 : 0) + reading.unit;
       const inner = layer.radius - layer.thickness / 2;
       const size = ringFontSize(layer);
       const pct = Math.min(
@@ -524,8 +530,8 @@ export function ScreenStage({
                 {caption}
               </text>}
               <text x={layer.x} y={layer.y} textAnchor="middle" dominantBaseline="central"
-                fill={layer.color} fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 700} fontSize={size}>
-                {reading?.unit === '°C' ? reading.display_text ?? `${Math.round(r)}°C` : `${Math.round(pct * 100)}%`}
+                fill={layer.color} fontFamily={layer.font_family?.replaceAll("_", " ")} fontWeight={layer.font_weight ?? 700} fontSize={Math.min(size, inner * 2.8 / Math.max(1, valueText.length))}>
+                {valueText}
               </text>
             </>
           )}
@@ -540,6 +546,9 @@ export function ScreenStage({
       );
       return (
         <g key={layer.id}>
+          {layer.label && <text x={layer.x + layer.width / 2} y={layer.y - 10}
+            fontSize={Math.min(12, layer.width / Math.max(1, layer.label.length))}
+            fill="#E4EBFA" textAnchor="middle" dominantBaseline="central">{layer.label}</text>}
           <rect
             x={layer.x}
             y={layer.y}
@@ -724,8 +733,10 @@ export function ScreenStage({
           {saveState === 'failed' ? (
             <button type="button" className="btn btn-danger" onClick={onRetrySave}>{t("Повторить сохранение")}</button>
           ) : (
-            <span role="status" title={aiLayoutStatus ?? t("Изменения сохраняются автоматически")}
-              className="ai-layout-status">{aiLayoutStatus || (saveState === 'saved' ? t("Сохранено") : t("Сохранение…"))}</span>
+            <span role="status" title={aiLayoutStatus ?? (layoutLocked ? t("Добавьте или разблокируйте виджет") : t("Изменения сохраняются автоматически"))}
+              className="ai-layout-status">{aiLayoutStatus || (saveState !== 'saved'
+                ? t("Сохранение…")
+                : layoutLocked ? t("Добавьте или разблокируйте виджет") : t("Сохранено"))}</span>
           )}
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             {onUndoAutoLayout && (
@@ -745,11 +756,11 @@ export function ScreenStage({
               type="button"
               className="btn ai-layout-btn"
               onClick={onAutoLayout}
-              disabled={aiLayoutBusy || theme.layers.every(layer => layer.locked)}
-              title={theme.layers.every(layer => layer.locked) ? t("Добавьте или разблокируйте виджет") : t("Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты")}
+              disabled={aiLayoutBusy || layoutLocked}
+              title={layoutLocked ? t("Добавьте или разблокируйте виджет") : t("Отправить кадр фона в OpenRouter и расставить незакреплённые виджеты")}
             >
-              <Sparkles size={13} className={aiLayoutBusy ? 'spin' : undefined} />
-              {aiLayoutBusy ? t("Расставляю…") : t("Расставить по AI")}
+              {aiLayoutBusy ? <LoaderCircle size={14} className="spin" /> : <LayoutGrid size={14} />}
+              {aiLayoutBusy ? t("Расставляю…") : t("Расставить с ИИ")}
             </button>
           </div>
         </div>
@@ -880,30 +891,50 @@ export function ScreenStage({
 
             {/* Hitboxes for every foreground layer */}
             {theme.layers.map((layer) => {
-              if (hiddenQuotaIds.includes(layer.id) && (layer.locked || layer.id !== selectedLayerId)) return null;
-              const b = boundsOf(layer);
               const isSelected = layer.id === selectedLayerId;
+              // Don't paint a second outline over the active member of an AI carousel.
+              if (hiddenQuotaIds.includes(layer.id) && !isSelected) return null;
               const inactive = isInactive(layer);
+              const b = boundsOf(layer);
+              const unit = status.width / Math.max(viewW, 1);
+              const name = !inactive ? '' : layer.kind === 'music' ? t('Музыка')
+                : 'sensor_id' in layer && layer.sensor_id.startsWith('battery.') ? t('Батарея')
+                : layer.kind === 'sensor_value' && layer.label ? layer.label : t('Сенсор');
+              const size = Math.round(b.width) + ' × ' + Math.round(b.height);
+              const showSize = inactive && b.height >= 34 * unit && b.width >= 64 * unit;
+              const showLock = layer.locked && b.width >= 100 * unit && b.height >= 30 * unit;
+              const cx = b.left + b.width / 2;
+              const cy = b.top + b.height / 2;
               return (
                 <g key={layer.id}>
                   <rect
-                  x={b.left}
-                  y={b.top}
-                  width={b.width}
-                  height={b.height}
-                  fill={inactive ? '#141d2e80' : 'transparent'}
-                  stroke={isSelected ? '#6ea8ff' : inactive ? '#8596ae' : 'transparent'}
-                  strokeWidth={isSelected ? 2 : inactive ? 1 : 0}
-                  strokeDasharray={isSelected || inactive ? '6 4' : undefined}
-                  style={{ cursor: layer.locked ? 'default' : 'move' }}
-                  onPointerDown={(e) => startLayerDrag(e, 'move', layer)}
-                  />
-                  {inactive && <text x={b.left + b.width / 2} y={b.top + b.height / 2}
-                    fill="#D1D8E5" fontSize={12} textAnchor="middle" dominantBaseline="central" pointerEvents="none">
-                    {layer.kind === 'music' ? t('Музыка')
-                      : 'sensor_id' in layer && layer.sensor_id.startsWith('battery.') ? t('Батарея')
-                      : layer.kind === 'sensor_value' && layer.label ? layer.label : t('Сенсор')}
-                  </text>}
+                    x={b.left}
+                    y={b.top}
+                    width={b.width}
+                    height={b.height}
+                    rx={inactive ? Math.min(5 * unit, b.height / 4) : 0}
+                    fill={inactive ? (isSelected ? '#2467a63d' : '#15263b2e') : 'transparent'}
+                    stroke={isSelected ? '#75baff' : inactive ? '#d0e3ffcc' : 'transparent'}
+                    strokeWidth={isSelected ? 2 : inactive ? 1.25 : 0}
+                    vectorEffect="non-scaling-stroke"
+                    strokeDasharray={isSelected || inactive ? '5 3' : undefined}
+                    style={{ cursor: layer.locked ? 'pointer' : 'move' }}
+                    onPointerDown={(e) => startLayerDrag(e, 'move', layer)}
+                  >
+                    {inactive && <title>{name} · {size}{layer.locked ? ' · ' + t('Чтобы переместить виджет, снимите замок в списке слоёв.') : ''}</title>}
+                  </rect>
+                  {inactive && (
+                    <g pointerEvents="none" textAnchor="middle" dominantBaseline="central"
+                      fill="#f3f8ff" style={{ filter: 'drop-shadow(0 1px 2px #000)' }}>
+                      {showLock && <Lock x={b.left + 6 * unit} y={b.top + 6 * unit}
+                        size={12 * unit} stroke="#fff" />}
+                      <text x={cx} y={cy - (showSize ? 8 * unit : 0)}
+                        fontSize={Math.min(13 * unit, b.height * 0.6, b.width / Math.max(6, name.length * 0.8))}
+                        fontWeight={600}>{name}</text>
+                      {showSize && <text x={cx} y={cy + 8 * unit} fontSize={11 * unit}
+                        className="tabular">{size}</text>}
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -965,27 +996,27 @@ export function ScreenStage({
       <div className="widget-dock" role="toolbar" aria-label={t("Добавить виджет")}>
         <button type="button" className="dock-btn" onClick={onAddSensor}>
           <Activity size={13} />
-          + {t("Сенсор")}
+          {t("Сенсор")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('battery')}>
           <BatteryMedium size={13} />
-          + {t("Батарея")}
+          {t("Батарея")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('weather')}>
           <CloudSun size={13} />
-          + {t("Погода")}
+          {t("Погода")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('clock')}>
           <Clock size={13} />
-          + {t("Часы")}
+          {t("Часы")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('music')}>
           <Music size={13} />
-          + {t("Музыка")}
+          {t("Музыка")}
         </button>
         <button type="button" className="dock-btn" onClick={() => onAddLayer('text')}>
           <Type size={13} />
-          + {t("Текст")}
+          {t("Текст")}
         </button>
         <div className="dock-ai-wrap"
           onBlur={event => {
@@ -997,10 +1028,10 @@ export function ScreenStage({
               aiButton.current?.focus();
             }
           }}>
-          <button type="button" ref={aiButton} className="dock-btn ai" aria-expanded={aiMenuOpen}
-            aria-label={t("Добавить виджет лимитов AI")} onClick={() => setAiMenuOpen(open => !open)}>
-            <Sparkles size={13} />
-            + AI
+          <button type="button" ref={aiButton} className="dock-btn" aria-expanded={aiMenuOpen}
+            aria-label={t("Добавить виджет лимитов ИИ")} onClick={() => setAiMenuOpen(open => !open)}>
+            <Gauge size={14} />
+            {t("Лимиты ИИ")}
           </button>
           {aiMenuOpen && (
             <div className="dock-ai-menu" role="group" aria-label={t("Сервис и период лимита")}>

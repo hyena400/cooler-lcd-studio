@@ -708,7 +708,18 @@ fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32
                 .max(plate_bottom);
             (-edge, -edge, edge * 2.0, edge + bottom)
         }
-        Layer::BarGauge { width, height, .. } => (0.0, 0.0, *width, *height),
+        Layer::BarGauge {
+            width,
+            height,
+            label,
+            ..
+        } => {
+            if label.trim().is_empty() {
+                (0.0, 0.0, *width, *height)
+            } else {
+                (0.0, -19.0, *width, *height + 19.0)
+            }
+        }
         Layer::SensorValue {
             font_family,
             font_weight,
@@ -1027,6 +1038,17 @@ fn charging_pulse() -> (f32, String) {
 fn clock_colon_opacity(elapsed: Duration) -> f32 {
     let seconds = (elapsed.as_secs() % 2) as f32 + elapsed.subsec_nanos() as f32 * 1.0e-9;
     0.5 + 0.5 * (std::f32::consts::PI * seconds).cos()
+}
+
+// The arc is normalized to its scale. Its label always shows the measured quantity.
+fn ring_readout(reading: &crate::sensors::SensorReading) -> String {
+    if !reading.id.starts_with("battery.") {
+        if let Some(text) = &reading.display_text {
+            return text.clone();
+        }
+    }
+    let digits = usize::from(reading.unit == "GB");
+    format!("{:.*}{}", digits, reading.value, reading.unit)
 }
 
 #[cfg(test)]
@@ -1588,18 +1610,11 @@ fn draw_layer_content(
                         .display_text
                         .as_deref()
                         .is_some_and(|t| t.contains('⚡'));
-                let text = if reading.unit == "°C" {
-                    reading
-                        .display_text
-                        .clone()
-                        .unwrap_or_else(|| format!("{:.0}{}", reading.value, reading.unit))
-                } else {
-                    format!("{:.0}%", pct * 100.0)
-                };
+                let text = ring_readout(reading);
                 let inner = (*radius - *thickness * 0.5).max(0.0);
                 let size = ring_font_size(*radius, *thickness, *font_size);
                 let dev_kind = widget_icon_kind(sensors, sensor_id);
-                let has_dev_icon = dev_kind != "device";
+                let has_dev_icon = dev_kind != "device" && (is_battery || label.trim().is_empty());
 
                 if has_dev_icon {
                     let icon_size = (inner * 0.46).clamp(9.0, 22.0);
@@ -1658,12 +1673,15 @@ fn draw_layer_content(
                         color,
                     );
                 } else {
+                    let text_width =
+                        layer_text_size(&text, font_family, font_weight.unwrap_or(700), size).0;
+                    let value_size = size * (inner * 1.8 / text_width.max(1.0)).min(1.0);
                     draw_text_centered(
                         pixmap,
                         &text,
                         *x,
                         *y,
-                        size,
+                        value_size,
                         font_family,
                         font_weight.unwrap_or(700),
                         if is_charging { "#5EE3A8" } else { color },
@@ -1754,12 +1772,14 @@ fn draw_layer_content(
             }
             let caption = label.trim();
             if !caption.is_empty() {
+                let caption_width = layer_text_size(caption, "segoe_ui", 600, 12.0).0;
+                let size = 12.0 * (*width / (caption_width + 2.0)).min(1.0);
                 draw_text_centered(
                     pixmap,
                     caption,
                     *x + *width * 0.5,
                     *y - 10.0,
-                    12.0,
+                    size,
                     "segoe_ui",
                     600,
                     "#E4EBFA",
@@ -3976,6 +3996,25 @@ mod tests {
     }
 
     #[test]
+    fn starter_gauges_fit_small_panel_and_bar_caption_stays_inside() {
+        let theme = Theme::default_starter();
+        let sensors = SensorSnapshot::default();
+        let boxes = measure_layers(&theme, &sensors, 320, 240);
+        let cpu = &boxes["ring-cpu"];
+        let gpu = &boxes["ring-gpu"];
+        let bar = &boxes["bar-ram"];
+        assert_eq!(boxes.len(), 3);
+        assert!(cpu.left + cpu.width < gpu.left);
+        assert!(gpu.top + gpu.height < bar.top);
+        let mut layer = theme.layers[2].clone();
+        if let Layer::BarGauge { y, .. } = &mut layer {
+            *y = 0.0;
+        }
+        let fitted = fit_layer(&layer, &sensors, 320.0, 240.0);
+        assert!(matches!(fitted, Layer::BarGauge { y, .. } if y >= 19.0));
+    }
+
+    #[test]
     fn music_layer_draws_cover_and_progress_only_while_playing() {
         let mut theme = Theme::default_starter();
         theme.layers = vec![serde_json::from_value(serde_json::json!({
@@ -4046,6 +4085,26 @@ mod tests {
             };
             assert_eq!(render(None) == render(Some("#00FF00".into())), value > 90.);
         }
+    }
+
+    #[test]
+    fn ring_labels_keep_physical_units_and_skip_charging_glyphs() {
+        let mut reading = crate::sensors::SensorReading {
+            id: "cpu.clock".into(),
+            name: "CPU".into(),
+            category: crate::sensors::SensorCategory::Cpu,
+            value: 4200.0,
+            unit: "MHz".into(),
+            display_text: None,
+        };
+        assert_eq!(ring_readout(&reading), "4200MHz");
+        reading.display_text = Some("—".into());
+        assert_eq!(ring_readout(&reading), "—");
+        reading.id = "battery.mouse".into();
+        reading.value = 92.0;
+        reading.unit = "%".into();
+        reading.display_text = Some("92% ⚡".into());
+        assert_eq!(ring_readout(&reading), "92%");
     }
 
     #[test]

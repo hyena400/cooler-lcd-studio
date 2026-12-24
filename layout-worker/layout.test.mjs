@@ -76,3 +76,26 @@ test("falls back to spatial grid text analysis when upstream vision returns 503"
   const data = await res.json();
   assert.deepEqual(data.subject_box, [0.3, 0.1, 0.85, 0.9]);
 });
+
+for (const issue of ["timeout", "malformed", "bad gateway"]) {
+  test("grid recovery after " + issue, async t => {
+    const jpegMod = (await import("jpeg-js")).default;
+    const frame = jpegMod.encode({data:Buffer.alloc(16*12*4,128),width:16,height:12}).data;
+    process.env.OPENROUTER_API_KEY = "test-value";
+    let attempts = 0;
+    t.mock.method(globalThis, "fetch", async (_url, options) => {
+      attempts++;
+      if (attempts === 1) {
+        if (issue === "timeout") throw new DOMException("timeout","TimeoutError");
+        if (issue === "bad gateway") return new Response("",{status:502});
+        return Response.json({choices:[{message:{content:"{bad}"}}]});
+      }
+      const body = JSON.parse(options.body);
+      assert.equal(typeof body.messages[0].content,"string");
+      return Response.json({choices:[{message:{content:'{"subject_box":[0.1,0.2,0.7,0.9]}'}}]});
+    });
+    const res = await send(frame,issue);
+    assert.equal(res.status,200);
+    assert.equal(attempts,2);
+  });
+}

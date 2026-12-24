@@ -108,7 +108,7 @@ export function SettingsModal({
         </div>
 
         <div className="field">
-          <label>{t("Модель экрана (если автоопределение ошиблось)")}</label>
+          <label>{t("Модель экрана")}</label>
           <select
             className="select"
             value={settings.model_override_id ?? ''}
@@ -119,7 +119,7 @@ export function SettingsModal({
               })
             }
           >
-            <option value="">{t("Автоопределение по USB handshake")}</option>
+            <option value="">{t("Определять по USB")}</option>
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.width}×{p.height})
@@ -164,7 +164,7 @@ export function SettingsModal({
             {t("ИИ-расстановка виджетов (OpenRouter)")}
           </h3>
           <div className="card" style={{ gap: 8 }}>
-            <p className="quota-note">{t("Расстановка отправляет один кадр фона без виджетов через Cloudflare в OpenRouter. Ключ не нужен. При недоступности ИИ используется локальная расстановка.")}</p>
+            <p className="quota-note">{t("По кнопке «Расставить с ИИ» один кадр фона без виджетов отправляется через Cloudflare и Vercel в OpenRouter. Если сервис недоступен, приложение расставит виджеты на ПК.")}</p>
           </div>
         </section>
 
@@ -430,7 +430,7 @@ export function SettingsModal({
         </section>
 
         <section>
-          <h3 className="section-title" style={{ marginTop: 16 }}>{t("AI Токены")}</h3>
+          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Лимиты ИИ")}</h3>
           <p className="quota-note">{t("Виджеты появляются при запуске сервиса и получении лимитов. Проверка раз в секунду только для запущенных приложений. Claude использует кэш Claude Code.")}</p>
           {sensors.quota_error && <p role="alert" style={{ color: 'var(--danger)' }}>
             {t("Ошибка ai_quota.json ·")} {sensors.quota_error}

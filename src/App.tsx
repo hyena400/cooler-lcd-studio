@@ -614,7 +614,7 @@ export function App() {
       setAiUndoSnapshot({ before: draft, after });
       setDraft(prev => prev === draft ? after : prev);
       const shortModel = result.model.split('/').pop()?.replace(':free', '') ?? 'AI';
-      showLayoutStatus(shortModel === "local" ? t("ИИ недоступен. Применена локальная расстановка.") : `${t("Готово")} (${shortModel})`, 5000);
+      showLayoutStatus(shortModel === "local" ? t("ИИ недоступен. Расставлено на ПК.") : `${t("Готово")} (${shortModel})`, 5000);
     } catch (reason) {
       if (currentDraft.current !== draft) {
         showLayoutStatus('');

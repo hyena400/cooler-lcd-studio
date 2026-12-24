@@ -108,43 +108,41 @@ export default {
     if (bytes.length !== size || bytes[0]!==255 || bytes[1]!==216 || bytes[2]!==255
         || bytes.at(-2)!==255 || bytes.at(-1)!==217) return fail(400);
     const url = "data:image/jpeg;base64," + Buffer.from(bytes).toString("base64");
-    try {
-      const result = await callOpenRouter(key, {
-        models: ["google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"],
-        max_tokens: 500,
-        temperature: 0.1,
-        reasoning: {enabled: false},
-        messages: [{role: "user", content: [{type: "text", text: prompt}, {type: "image_url", image_url: {url}}]}],
-      }, 18000);
-
-      if (result.ok) {
-        const parsed = scene((await result.json())?.choices?.[0]?.message?.content);
-        if (parsed) return Response.json(parsed, {headers: {"Cache-Control": "no-store"}});
-      }
-
-      // If free vision providers are temporarily rate-limited (429) or down (503),
-      // decode a 12x9 spatial color+detail grid and query OpenRouter free text LLMs.
-      if (result.status === 429 || result.status === 503 || result.ok) {
-        const grid = buildSpatialSummary(bytes);
-        if (grid) {
-          const textRes = await callOpenRouter(key, {
-            models: ["nvidia/nemotron-3.5-super-vl:free", "openrouter/free"],
-            max_tokens: 320,
-            temperature: 0.1,
-            reasoning: {enabled: false},
-            messages: [{role: "user", content: `${prompt}\n\n${grid}`}],
-          }, 12000);
-          if (textRes.ok) {
-            const parsed = scene((await textRes.json())?.choices?.[0]?.message?.content);
-            if (parsed) return Response.json(parsed, {headers: {"Cache-Control": "no-store"}});
-            return fail(422);
-          }
-          return fail(textRes.status === 429 ? 429 : 502);
-        }
-      }
-
-      if (!result.ok) return fail(result.status === 429 ? 429 : 502);
-      return fail(422);
-    } catch { return fail(502); }
+    // Keep both attempts within the edge deadline, including response parsing.
+    const vision = await analyze(key, "vision",
+      ["google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"],
+      [{type:"text",text:prompt},{type:"image_url",image_url:{url}}], 13000);
+    if (vision.scene) return success(vision.scene);
+    if (![408,422,429,500,502,503,504].includes(vision.status)) return fail(502);
+    const grid = buildSpatialSummary(bytes);
+    if (!grid) return fail(vision.status === 429 ? 429 : 502);
+    const fallback = await analyze(key, "grid",
+      ["nvidia/nemotron-3.5-lightning:free", "liquid/lfm-3-1.7b:free", "openrouter/free"],
+      prompt + "\n\n" + grid, 10500);
+    if (fallback.scene) return success(fallback.scene);
+    return fail(fallback.status === 429 ? 429 : 502);
   }
 };
+
+const success = data => Response.json(data, {headers: {"Cache-Control":"no-store"}});
+
+async function analyze(key, phase, models, content, timeout) {
+  let status = 502;
+  try {
+    const response = await callOpenRouter(key, {
+      models, max_tokens: 500, temperature: 0.1, reasoning: {enabled:false},
+      messages: [{role:"user", content}]
+    }, timeout);
+    status = response.status;
+    if (response.ok) {
+      status = 422;
+      const parsed = scene((await response.json())?.choices?.[0]?.message?.content);
+      if (parsed) return {scene:parsed};
+    }
+  } catch (error) {
+    if (error?.name === "TimeoutError") status = 408;
+  }
+  // No image, provider message, IP or headers in application logs.
+  console.warn("layout", phase, status);
+  return {status};
+}

@@ -171,7 +171,12 @@ mod tests {
     fn sample() -> (Theme, SensorSnapshot) {
         let mut t = Theme::default_starter();
         let mut s = SensorSnapshot::default();
-        let base = t.layers[1].clone();
+        let base: Layer = serde_json::from_value(serde_json::json!({
+            "kind":"sensor_value","id":"test","sensor_id":"ai.chatgpt.short",
+            "x":85,"y":85,"label":"AI","font_size":36,"color":"#FFFFFF",
+            "label_color":"#FFFFFF","show_unit":true,"decimals":0,"backdrop":false
+        }))
+        .unwrap();
         t.layers.clear();
         for provider in ["chatgpt", "antigravity", "claude"] {
             let mut l = base.clone();

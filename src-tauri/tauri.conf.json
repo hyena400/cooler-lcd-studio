@@ -37,6 +37,8 @@
       "nsis": {
         "languages": ["English", "Russian", "SimpChinese"],
         "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "../scripts/installer-hooks.nsh"
       }
     },

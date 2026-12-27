@@ -20,7 +20,7 @@ export const SENSOR_SHAPES = [
 
 export type QuotaShape = 'card' | 'ring' | 'horseshoe' | 'bar' | 'text';
 
-export type Layer = { locked?: boolean; rotation?: number } & (
+export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rotation?: number } & (
   | {
       kind: 'sensor_value';
       id: string;
@@ -200,6 +200,7 @@ export interface Theme {
   name: string;
   background: BackgroundSource;
   background_transform: MediaTransform;
+  tint?: { color: string; opacity: number; gradient: boolean } | null;
   brightness: number;
   rotation: number;
   target_fps: number;
@@ -226,6 +227,7 @@ export interface AppSettings {
   game_profile_enabled?: boolean;
   game_theme_id?: string | null;
   weather_city?: string;
+  openrouter_model?: string;
 }
 
 export interface GifResult {

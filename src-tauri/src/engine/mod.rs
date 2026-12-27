@@ -912,6 +912,7 @@ fn compute_theme_contrast(theme: &Theme, media: &DecodedMedia) -> Vec<ContrastRe
     theme
         .layers
         .iter()
+        .filter(|layer| !layer.hidden())
         .filter_map(|layer| match layer {
             Layer::SensorValue {
                 id,

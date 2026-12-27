@@ -19,7 +19,7 @@ impl QuotaCycle {
     // Rebuild only when measurements change. Keep the current slot across sensor refreshes.
     pub fn measure(&mut self, theme: &Theme, sensors: &SensorSnapshot, w: u32, h: u32) {
         let mut groups: Vec<Vec<(&str, &str, Rect, bool)>> = vec![];
-        for layer in &theme.layers {
+        for layer in theme.layers.iter().filter(|layer| !layer.hidden()) {
             let Layer::SensorValue { sensor_id, id, .. } = layer else {
                 continue;
             };

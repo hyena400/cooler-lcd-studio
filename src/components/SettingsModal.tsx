@@ -36,6 +36,7 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { t, language, setLanguage } = useLocale();
+  const [page, setPage] = useState(0);
   const [diag, setDiag] = useState<HardwareDiagnostics | null>(null);
   const onSave = saveSettings;
   const [copiedDiag, setCopiedDiag] = useState(false);
@@ -82,7 +83,7 @@ export function SettingsModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: 500, maxHeight: '88vh', overflowY: 'auto' }}>
+      <div className="modal settings-dialog" role="dialog" aria-label={t("Настройки")} onClick={(e) => e.stopPropagation()}>
         <div
           style={{
             display: 'flex',
@@ -97,6 +98,14 @@ export function SettingsModal({
           </button>
         </div>
 
+        <div className="settings-layout">
+          <nav aria-label={t("Настройки")}>
+            {["Основные", "Умные режимы", "Лимиты ИИ", "Диагностика железа", "Обновления (GitHub)"].map((item, index) =>
+              <button key={item} type="button" className="btn" aria-pressed={page === index}
+                onClick={() => setPage(index)}>{t(item)}</button>)}
+          </nav>
+          <div className="settings-body" key={page}>
+            {page === 0 && <>
         <div className="field">
           <label htmlFor="interface-language">{t("Язык интерфейса")}</label>
           <select className="select" id="interface-language" value={language}
@@ -159,16 +168,8 @@ export function SettingsModal({
           />
         </label>
 
-        <section>
-          <h3 className="section-title" style={{ marginTop: 16, marginBottom: 8 }}>
-            {t("ИИ-расстановка виджетов (OpenRouter)")}
-          </h3>
-          <div className="card" style={{ gap: 8 }}>
-            <p className="quota-note">{t("По кнопке «Расставить с ИИ» один кадр фона без виджетов отправляется через Cloudflare и Vercel в OpenRouter. Если сервис недоступен, приложение расставит виджеты на ПК.")}</p>
-          </div>
-        </section>
-
-        <section>
+            </>}
+            {page === 1 && <section>
           <h3 className="section-title" style={{ marginTop: 16, marginBottom: 8 }}>
             {t("Умные режимы")}
           </h3>
@@ -335,41 +336,23 @@ export function SettingsModal({
               </>
             )}
           </div>
-        </section>
-
-        <section>
-          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Обновления (GitHub)")}</h3>
-          <p className="quota-note" style={{ marginBottom: 8 }}>
-            hyena400/cooler-lcd-studio · {updateInfo?.current_version ?? appVersion}
-          </p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button
-              className="btn"
-              disabled={checkingUpdate || updating}
-              onClick={onCheckUpdates}
-            >
-              <RefreshCw size={13} />
-              {checkingUpdate ? t("Проверка…") : t("Проверить обновления")}
-            </button>
-            {updateInfo?.update_available && updateInfo.download_url && (
-              <button
-                className="btn btn-ok"
-                disabled={updating}
-                onClick={onInstallUpdate}
-              >
-                <Download size={13} />
-                {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
-              </button>
-            )}
+        </section>}
+            {page === 2 && <section>
+          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Лимиты ИИ")}</h3>
+          <p className="quota-note">{t("Виджеты появляются при запуске сервиса и получении лимитов. Проверка раз в секунду только для запущенных приложений. Claude использует кэш Claude Code.")}</p>
+          {sensors.quota_error && <p role="alert" style={{ color: 'var(--danger)' }}>
+            {t("Ошибка ai_quota.json ·")} {sensors.quota_error}
+          </p>}
+        </section>}
+            {page === 2 && <section>
+          <h3 className="section-title" style={{ marginTop: 16, marginBottom: 8 }}>
+            {t("ИИ-расстановка виджетов (OpenRouter)")}
+          </h3>
+          <div className="card" style={{ gap: 8 }}>
+            <p className="quota-note">{t("По кнопке «Расставить с ИИ» один кадр фона без виджетов отправляется через Cloudflare и Vercel в OpenRouter. Если сервис недоступен, приложение расставит виджеты на ПК.")}</p>
           </div>
-          {updateStatus && (
-            <p className="quota-note" style={{ marginTop: 8 }}>
-              {updateStatus}
-            </p>
-          )}
-        </section>
-
-        <section>
+        </section>}
+            {page === 3 && <section>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 8 }}>
             <h3 className="section-title">{t("Диагностика железа")}</h3>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -427,15 +410,40 @@ export function SettingsModal({
               )}
             </div>
           )}
-        </section>
-
-        <section>
-          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Лимиты ИИ")}</h3>
-          <p className="quota-note">{t("Виджеты появляются при запуске сервиса и получении лимитов. Проверка раз в секунду только для запущенных приложений. Claude использует кэш Claude Code.")}</p>
-          {sensors.quota_error && <p role="alert" style={{ color: 'var(--danger)' }}>
-            {t("Ошибка ai_quota.json ·")} {sensors.quota_error}
-          </p>}
-        </section>
+        </section>}
+            {page === 4 && <section>
+          <h3 className="section-title" style={{ marginTop: 16 }}>{t("Обновления (GitHub)")}</h3>
+          <p className="quota-note" style={{ marginBottom: 8 }}>
+            hyena400/cooler-lcd-studio · {updateInfo?.current_version ?? appVersion}
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              className="btn"
+              disabled={checkingUpdate || updating}
+              onClick={onCheckUpdates}
+            >
+              <RefreshCw size={13} />
+              {checkingUpdate ? t("Проверка…") : t("Проверить обновления")}
+            </button>
+            {updateInfo?.update_available && updateInfo.download_url && (
+              <button
+                className="btn btn-ok"
+                disabled={updating}
+                onClick={onInstallUpdate}
+              >
+                <Download size={13} />
+                {updating ? t("Обновление…") : `${t("Обновить")} ${updateInfo.latest_version}`}
+              </button>
+            )}
+          </div>
+          {updateStatus && (
+            <p className="quota-note" style={{ marginTop: 8 }}>
+              {updateStatus}
+            </p>
+          )}
+        </section>}
+          </div>
+        </div>
       </div>
     </div>
   );

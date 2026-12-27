@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useLocale } from "../lib/i18n";
-import { CircleHelp, Download, Moon, Power, Settings, Sun } from 'lucide-react';
+import { Monitor, CircleHelp, Download, Moon, Power, Settings, Sun } from 'lucide-react';
 import type { DisplayStatus, UpdateInfo } from '../types';
 
 interface TopBarProps {
@@ -37,6 +37,7 @@ export function TopBar({
   return (
     <header className="topbar">
       <div className="topbar-left">
+        <span className="studio-mark" title="Cooler LCD Studio"><Monitor size={20} /></span>
         <input
           className="theme-title-input"
           value={themeName}

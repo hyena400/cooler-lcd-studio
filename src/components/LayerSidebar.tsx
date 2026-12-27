@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useLocale } from "../lib/i18n";
 import {
   Activity,
+  Eye,
+  EyeOff,
   AudioWaveform,
   Bot,
   Circle,
@@ -42,6 +44,7 @@ interface LayerSidebarProps {
   themes: Theme[];
   activeThemeId: string;
   onSelectLayer: (id: string) => void;
+  onToggleVisibility: (layer: Layer) => void;
   onToggleLayerLock: (layer: Layer) => void;
   onDeleteLayer: (id: string) => void;
   onSelectTheme: (theme: Theme) => void;
@@ -76,6 +79,7 @@ export function LayerSidebar({
   themes,
   activeThemeId,
   onSelectLayer,
+  onToggleVisibility,
   onToggleLayerLock,
   onDeleteLayer,
   onSelectTheme,
@@ -112,6 +116,7 @@ export function LayerSidebar({
     if (layer.kind === 'audio_visualizer') return t('Эквалайзер');
     if (layer.kind === 'analog_clock') return t('Стрелочные часы');
     if ('sensor_id' in layer && layer.sensor_id === CLOCK_SENSOR_ID) return t('Время');
+    if ('sensor_id' in layer && layer.sensor_id === 'weather.temp') return t('Погода');
     if (layer.kind === 'sensor_value' && layer.sensor_id.startsWith('ai.')) {
       return layer.label || layer.sensor_id;
     }
@@ -161,13 +166,14 @@ export function LayerSidebar({
                 <div
                   key={layer.id}
                   className={`layer-row ${selectedLayerId === layer.id ? 'selected' : ''}`}
+                  data-hidden={!!layer.hidden}
                   title={label}
                   onClick={() => onSelectLayer(layer.id)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={(e) => e.key === 'Enter' && onSelectLayer(layer.id)}
+                  onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onSelectLayer(layer.id)}
                 >
-                  <span className="layer-meta">
+                  <span className="layer-meta" style={{ borderInlineStartColor: layer.color }}>
                     {layer.kind === 'sensor_value' &&
                       (layer.sensor_id === CLOCK_SENSOR_ID ? (
                         <Clock size={13} />
@@ -183,10 +189,17 @@ export function LayerSidebar({
                     {layer.kind === 'sparkline' && <TrendingUp size={13} />}
                     {layer.kind === 'audio_visualizer' && <AudioWaveform size={13} />}
                     {layer.kind === 'analog_clock' && <Clock3 size={13} />}
-                    <span title={label}>{label}</span>
+                    <span title={label}>{label}
+                      <small className="layer-val tabular">{layer.hidden ? t("Скрыт") : formatLive(layer)}</small>
+                    </span>
                   </span>
                   <span className="layer-meta">
-                    <span className="layer-val tabular">{formatLive(layer)}</span>
+                    <button type="button" className="btn layer-action"
+                      aria-label={t(layer.hidden ? "Показать виджет" : "Скрыть виджет")}
+                      title={t(layer.hidden ? "Показать виджет" : "Скрыть виджет")}
+                      onClick={event => { event.stopPropagation(); onToggleVisibility(layer); }}>
+                      {layer.hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
                     <button
                       type="button"
                       className={`btn layer-action ${layer.locked ? 'locked' : ''}`}
@@ -220,7 +233,7 @@ export function LayerSidebar({
               onClick={() => onSelectLayer(BACKGROUND_LAYER_ID)}
               role="button"
               tabIndex={0}
-              onKeyDown={(e) => e.key === 'Enter' && onSelectLayer(BACKGROUND_LAYER_ID)}
+              onKeyDown={(e) => e.target === e.currentTarget && e.key === 'Enter' && onSelectLayer(BACKGROUND_LAYER_ID)}
             >
               <span className="layer-meta">
                 {bgInfo.isVideo ? <Film size={13} /> : <ImageIcon size={13} />}

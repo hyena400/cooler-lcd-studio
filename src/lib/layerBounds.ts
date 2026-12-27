@@ -42,8 +42,8 @@ export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, unit
     return { ...layer, style: shape };
   }
 
-  const { id, sensor_id, color, color_end, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
-  const common = { id, sensor_id, color, color_end, locked, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color };
+  const { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
+  const common = { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color };
   const x = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.x + layer.width / 2 : layer.x;
   const y = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.y + layer.height / 2 : layer.y;
   const min_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? 0 : layer.min_value;
@@ -109,6 +109,38 @@ export function getUnrotatedLayerBounds(layer: Layer): Bounds {
   const padding = layer.backdrop && (layer.backdrop_opacity ?? 65) > 0
     ? Math.max(3, Math.min(10, Math.min(width, height) * 0.075)) : 0;
   return { left: left - padding, top: top - padding, width: width + padding * 2, height: height + padding * 2 };
+}
+
+export function overlapArea(a: Bounds, b: Bounds) {
+  const w = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+  const h = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+  return Math.max(0, w) * Math.max(0, h);
+}
+
+// Keep the preferred position when possible. Only the new layer can move.
+export function placeNewLayer(layer: Layer, occupied: Bounds[], width: number, height: number) {
+  const fitted = fitLayer(layer, width, height);
+  const box = getLayerBounds(fitted);
+  const cost = (candidate: Bounds) => occupied.reduce((sum, other) => sum + overlapArea(candidate, other), 0);
+  let best = box;
+  let score = cost(box);
+  if (!score) return fitted;
+  let distance = 0;
+  for (let row = 0; row <= 10; row++) {
+    for (let col = 0; col <= 10; col++) {
+      const left = Math.round((width - box.width) * col / 10);
+      const top = Math.round((height - box.height) * row / 10);
+      const next = { ...box, left, top };
+      const area = cost(next);
+      const delta = Math.hypot(left - box.left, top - box.top);
+      if (area < score || (area === score && delta < distance)) {
+        best = next;
+        score = area;
+        distance = delta;
+      }
+    }
+  }
+  return fitLayer({ ...fitted, x: fitted.x + best.left - box.left, y: fitted.y + best.top - box.top }, width, height);
 }
 
 export function getLayerBounds(layer: Layer): Bounds {

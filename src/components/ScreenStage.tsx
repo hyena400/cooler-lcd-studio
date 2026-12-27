@@ -1,9 +1,10 @@
 import { useLocale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/ipc";
-import { clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
+import { overlapArea, clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Scan,
   BatteryMedium,
   ChevronLeft,
   ChevronRight,
@@ -171,14 +172,17 @@ export function ScreenStage({
   onRetrySave,
 }: ScreenStageProps) {
   const { t } = useLocale();
-  const theme = previewBase64 ? savedTheme : {
+  const [cleanPreview, setCleanPreview] = useState(false);
+  const visible = savedTheme.layers.filter(layer => !layer.hidden);
+  const theme = {
     ...savedTheme,
-    layers: savedTheme.layers.map(layer => fitLayer(layer, status.width, status.height)),
+    layers: previewBase64 ? visible : visible.map(layer => fitLayer(layer, status.width, status.height)),
   };
   const layoutLocked = theme.layers.every(layer => layer.locked);
   const isInactive = (layer: Layer) => layer.kind === 'music' ? !sensors.music
     : 'sensor_id' in layer && (layer.sensor_id.startsWith('ai.') || layer.sensor_id.startsWith('battery.')) &&
       !sensors.readings.some(reading => reading.id === layer.sensor_id);
+  const quotaLayers = theme.layers.filter(layer => 'sensor_id' in layer && layer.sensor_id.startsWith('ai.'));
   const widgetBackdrops = previewBase64 ? null : groupWidgetBackdrops(theme.layers.filter(layer => !isInactive(layer)));
   const boundsOf = (layer: Layer) => (!isInactive(layer) && boxes[layer.id]) ||
     getLayerBounds(fitLayer(layer, status.width, status.height));
@@ -221,7 +225,7 @@ export function ScreenStage({
   }, [hasControls, onAutoLayout !== undefined]);
 
   const aspect = Math.max(1, status.width) / Math.max(1, status.height);
-  const viewW = Math.min(500, available.width, Math.min(500, available.height) * aspect);
+  const viewW = Math.min(680, available.width, Math.min(680, available.height) * aspect);
   const viewH = viewW / aspect;
 
   const toLogicalDelta = (dxPx: number, dyPx: number): [number, number] => {
@@ -739,6 +743,11 @@ export function ScreenStage({
                 : layoutLocked ? t("Добавьте или разблокируйте виджет") : t("Сохранено"))}</span>
           )}
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <button type="button" className="btn btn-icon" aria-pressed={cleanPreview}
+              title={t("Предпросмотр без рамок")} aria-label={t("Предпросмотр без рамок")}
+              onClick={() => setCleanPreview(value => !value)}>
+              <Scan size={17} />
+            </button>
             {onUndoAutoLayout && (
               <button
                 type="button"
@@ -813,21 +822,30 @@ export function ScreenStage({
               height="100%"
               style={{
                 display: 'block',
+                filter: 'brightness(' + theme.brightness + '%)',
                 background:
                   theme.background.kind === 'solid' ? theme.background.color : '#12151C',
               }}
             >
+              {theme.tint && <>
+                <defs><linearGradient id="tint" x1="0" x2="0" y1="0" y2="1">
+                  <stop stopColor={theme.tint.color} stopOpacity="0" />
+                  <stop offset="1" stopColor={theme.tint.color} />
+                </linearGradient></defs>
+                <rect width="100%" height="100%" fill={theme.tint.gradient ? 'url(#tint)' : theme.tint.color}
+                  opacity={theme.tint.opacity / 100} />
+              </>}
               {theme.layers.map((layer) => !isInactive(layer) && (
                 <g key={layer.id}>
                   {widgetBackdrops?.get(layer.id)}
-                  <g transform={layerRotateTransform(layer)}>{renderDemoLayer(layer)}</g>
+                  <g opacity={(layer.opacity ?? 100) / 100} transform={layerRotateTransform(layer)}>{renderDemoLayer(layer)}</g>
                 </g>
               ))}
             </svg>
           )}
 
           {/* Unified interactive drag & resize overlay for background + all foreground layers */}
-          {(previewBase64 || !isTauriRuntime()) && (
+          {!cleanPreview && (previewBase64 || !isTauriRuntime()) && (
           <svg
             viewBox={`0 0 ${status.width} ${status.height}`}
             style={{
@@ -893,9 +911,16 @@ export function ScreenStage({
             {theme.layers.map((layer) => {
               const isSelected = layer.id === selectedLayerId;
               // Don't paint a second outline over the active member of an AI carousel.
-              if (hiddenQuotaIds.includes(layer.id) && !isSelected) return null;
               const inactive = isInactive(layer);
+              if (!inactive && hiddenQuotaIds.includes(layer.id) && !isSelected) return null;
               const b = boundsOf(layer);
+              // A shared quota slot needs one placeholder, even before any app starts.
+              if (inactive && !isSelected && quotaLayers.includes(layer) && quotaLayers.some(other => {
+                if (other === layer) return false;
+                const c = boundsOf(other);
+                if (overlapArea(b, c) < 0.6 * Math.min(b.width * b.height, c.width * c.height)) return false;
+                return other.id === selectedLayerId || !isInactive(other) || quotaLayers.indexOf(other) < quotaLayers.indexOf(layer);
+              })) return null;
               const unit = status.width / Math.max(viewW, 1);
               const name = !inactive ? '' : layer.kind === 'music' ? t('Музыка')
                 : 'sensor_id' in layer && layer.sensor_id.startsWith('battery.') ? t('Батарея')
@@ -993,6 +1018,8 @@ export function ScreenStage({
       )}
       </div>
 
+      <div className="insert-tools">
+      <h2 className="section-title">{t("Добавить виджет")}</h2>
       <div className="widget-dock" role="toolbar" aria-label={t("Добавить виджет")}>
         <button type="button" className="dock-btn" onClick={onAddSensor}>
           <Activity size={13} />
@@ -1054,6 +1081,7 @@ export function ScreenStage({
           <ImageIcon size={13} />
           {t("Фон")}
         </button>
+      </div>
       </div>
     </main>
   );

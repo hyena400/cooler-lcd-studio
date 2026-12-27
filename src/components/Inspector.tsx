@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLocale } from "../lib/i18n";
-import { reshapeSensorWidget, ringFontSize, sensorScaleMax } from '../lib/layerBounds';
+import { getLayerBounds, reshapeSensorWidget, ringFontSize, sensorScaleMax } from '../lib/layerBounds';
 import {
   downloadGifBackground,
   refreshWirelessBatteries,
@@ -11,7 +11,8 @@ import {
 import {
   AlertTriangle,
   Image as ImageIcon,
-  Maximize2,
+  ArrowUp,
+  ArrowDown,
   RefreshCw,
   RotateCcw,
   Search,
@@ -24,11 +25,31 @@ import {
   type ContrastReport,
   type GifResult,
   type Layer,
+  type LayerBox,
   type MediaTransform,
   type SensorSnapshot,
   type SensorShape,
+  type QuotaShape,
   type Theme,
 } from '../types';
+
+function ShapePreview({ shape }: { shape: SensorShape | QuotaShape }) {
+  const ring = shape === 'minimal_ring' || shape === 'segmented' || shape === 'circle' || shape === 'ring';
+  return (
+    <svg aria-hidden="true" viewBox="0 0 42 24" width="42" height="24" fill="none"
+      stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      {ring && <circle cx="21" cy="12" r="9" strokeWidth={shape === 'minimal_ring' ? 1 : 3}
+        strokeDasharray={shape === 'segmented' ? '2 5.07' : undefined} />}
+      {shape === 'horseshoe' && <path d="M13 19a10 10 0 1 1 16 0" />}
+      {shape === 'semi' && <path d="M8 18a13 13 0 0 1 26 0" />}
+      {shape === 'bar' && <><path d="M5 12h32" strokeWidth="5" opacity=".3" /><path d="M5 12h21" strokeWidth="5" /></>}
+      {shape === 'sparkline' && <path d="M4 17l8-8 7 6 8-11 5 7 6-4" />}
+      {shape === 'card' && <path d="M5 4h32v16H5z M10 9h8 M10 15h18" />}
+      {(shape === 'value' || shape === 'text') &&
+        <text x="21" y="17" textAnchor="middle" fill="currentColor" stroke="none" fontWeight="600" fontSize="16">72</text>}
+    </svg>
+  );
+}
 
 const THEME_PALETTES = [
   { name: 'Crimson', primary: '#FF2E54', secondary: '#FF8C42', light: '#F8FAFC' },
@@ -73,6 +94,7 @@ interface InspectorProps {
   screenHeight: number;
   selectedLayerId: string | null;
   selectedLayer: Layer | null;
+  layerBox?: LayerBox;
   sensors: SensorSnapshot;
   contrastReports: ContrastReport[];
   weatherCity: string;
@@ -111,6 +133,7 @@ export function Inspector({
   screenHeight,
   selectedLayerId,
   selectedLayer,
+  layerBox,
   sensors,
   contrastReports,
   weatherCity,
@@ -154,6 +177,13 @@ export function Inspector({
     };
   }, [weatherCity, cityMenuOpen]);
 
+  const moveLayer = (front: boolean) => {
+    if (!selectedLayer) return;
+    const rest = theme.layers.filter(layer => layer.id !== selectedLayer.id);
+    onUpdateTheme({ layers: front ? [...rest, selectedLayer] : [selectedLayer, ...rest] });
+  };
+
+  const tint = theme.tint;
   const isBgSelected = selectedLayerId === BACKGROUND_LAYER_ID;
   const isMediaBackground = theme.background.kind !== 'solid';
   const bgTransform = theme.background_transform ?? {
@@ -602,6 +632,34 @@ export function Inspector({
 
             <section className="card">
               <div className="card-header">
+                <label className="checkbox-row" style={{ width: '100%' }}>
+                  {t("Тонировка фона")}
+                  <input type="checkbox" checked={!!tint}
+                    onChange={event => onUpdateTheme({ tint: event.target.checked
+                      ? { color: '#000000', opacity: 35, gradient: false } : null })} />
+                </label>
+              </div>
+              {tint && <>
+                <label className="field-label">
+                  {t("Цвет тонировки")}
+                  <input type="color" className="color-picker-native" value={tint.color}
+                    onChange={event => onUpdateTheme({ tint: { ...tint, color: event.target.value } })} />
+                </label>
+                <label className="field">
+                  <span className="field-label">{t("Интенсивность")}<span>{tint.opacity}%</span></span>
+                  <input type="range" min={0} max={100} value={tint.opacity}
+                    onChange={event => onUpdateTheme({ tint: { ...tint, opacity: Number(event.target.value) } })} />
+                </label>
+                <label className="checkbox-row">
+                  {t("Плавное усиление к низу")}
+                  <input type="checkbox" checked={tint.gradient}
+                    onChange={event => onUpdateTheme({ tint: { ...tint, gradient: event.target.checked } })} />
+                </label>
+              </>}
+            </section>
+
+            <section className="card">
+              <div className="card-header">
                 <h3 className="card-title">{t("Экран СЖО")}</h3>
               </div>
               <div className="field">
@@ -646,7 +704,13 @@ export function Inspector({
           </div>
         ) : (
           <>
-            {contrast && !contrast.passes_aa && (
+            {selectedLayer.hidden && (
+              <button type="button" className="btn" style={{ marginTop: 12 }}
+                onClick={() => onUpdateLayer({ ...selectedLayer, hidden: false })}>
+                {t("Показать виджет")}
+              </button>
+            )}
+            {!selectedLayer.hidden && contrast && !contrast.passes_aa && (
               <div className="card" style={{ borderColor: 'rgba(245, 158, 11, 0.35)' }}>
                 <div className="contrast-badge warn">
                   <AlertTriangle size={12} /> {t("Текст плохо виден на фоне")} ({contrast.ratio.toFixed(1)}:1)
@@ -1233,7 +1297,7 @@ export function Inspector({
                               backdrop_color: selectedLayer.backdrop_color,
                               backdrop_opacity: selectedLayer.backdrop_opacity,
                               rotation: selectedLayer.rotation,
-                              locked: selectedLayer.locked,
+                              hidden: selectedLayer.hidden, opacity: selectedLayer.opacity, locked: selectedLayer.locked,
                             })
                           }
                         >
@@ -1258,7 +1322,7 @@ export function Inspector({
                               backdrop_color: selectedLayer.backdrop_color,
                               backdrop_opacity: selectedLayer.backdrop_opacity,
                               rotation: selectedLayer.rotation,
-                              locked: selectedLayer.locked,
+                              hidden: selectedLayer.hidden, opacity: selectedLayer.opacity, locked: selectedLayer.locked,
                             })
                           }
                         >
@@ -1317,7 +1381,7 @@ export function Inspector({
                             backdrop_color: selectedLayer.backdrop_color,
                             backdrop_opacity: selectedLayer.backdrop_opacity,
                             rotation: selectedLayer.rotation,
-                            locked: selectedLayer.locked,
+                            hidden: selectedLayer.hidden, opacity: selectedLayer.opacity, locked: selectedLayer.locked,
                           })
                         }
                       >
@@ -1393,6 +1457,16 @@ export function Inspector({
             {/* ==================== TAB 2: ВНЕШНИЙ ВИД ==================== */}
             {tab === 'style' && (
               <>
+                <section className="card">
+                  <label className="field">
+                    <span className="field-label">
+                      {t("Непрозрачность виджета")}
+                      <span className="field-value tabular">{selectedLayer.opacity ?? 100}%</span>
+                    </span>
+                    <input type="range" min={1} max={100} value={selectedLayer.opacity ?? 100}
+                      onChange={event => onUpdateLayer({ ...selectedLayer, opacity: Number(event.target.value) })} />
+                  </label>
+                </section>
                 {/* Sensor Style Switcher: Цифры / Круг / Подкова / Полукруг / Полоска / График */}
                 {(isRegularSensor || isBatteryWidget) && 'sensor_id' in selectedLayer && (
                   <section className="card">
@@ -1418,7 +1492,7 @@ export function Inspector({
                             );
                           }}
                         >
-                          {t(label)}
+                          <ShapePreview shape={shape} />{t(label)}
                         </button>
                       ))}
                     </div>
@@ -1447,7 +1521,7 @@ export function Inspector({
                           className={`btn ${(quotaLayer.quota_shape ?? 'card') === shape ? 'active' : ''}`}
                           onClick={() => onUpdateLayer({ ...quotaLayer, quota_shape: shape })}
                         >
-                          {label}
+                          <ShapePreview shape={shape} />{label}
                         </button>
                       ))}
                     </div>
@@ -1989,29 +2063,30 @@ export function Inspector({
                       }
                     />
                   </div>
-                  <button
-                    className="btn"
-                    style={{ width: '100%' }}
-                    disabled={selectedLayer.locked}
-                    onClick={() => {
-                      const isTopLeft =
-                        selectedLayer.kind === 'bar_gauge' ||
-                        selectedLayer.kind === 'sparkline' ||
-                        (selectedLayer.kind === 'audio_visualizer' &&
-                          selectedLayer.style !== 'ring');
-                      onUpdateLayer({
-                        ...selectedLayer,
-                        x: isTopLeft
-                          ? Math.round((screenWidth - selectedLayer.width) / 2)
-                          : Math.round(screenWidth / 2),
-                        y: isTopLeft
-                          ? Math.round((screenHeight - selectedLayer.height) / 2)
-                          : Math.round(screenHeight / 2),
-                      } as Layer);
-                    }}
-                  >
-                    <Maximize2 size={13} /> {t("Поставить ровно по центру")}
-                  </button>
+                  <div className="alignment-tools">
+                    <div className="alignment-grid">
+                      {Array.from({ length: 9 }, (_, i) => {
+                        const col = i % 3, row = Math.floor(i / 3);
+                        const name = t(["Сверху слева", "Сверху по центру", "Сверху справа",
+                          "По центру слева", "Поставить ровно по центру", "По центру справа",
+                          "Снизу слева", "Снизу по центру", "Снизу справа"][i]);
+                        return <button key={i} type="button" className="btn" disabled={selectedLayer.locked}
+                          title={name} aria-label={name} onClick={() => {
+                            const box = layerBox ?? getLayerBounds(selectedLayer);
+                            onUpdateLayer({ ...selectedLayer,
+                              x: Math.round((layerBox?.x ?? selectedLayer.x) - box.left + (screenWidth - box.width) * col / 2),
+                              y: Math.round((layerBox?.y ?? selectedLayer.y) - box.top + (screenHeight - box.height) * row / 2),
+                            });
+                          }}><span /></button>;
+                      })}
+                    </div>
+                    <div className="order-tools">
+                      <button className="btn" disabled={theme.layers.at(-1)?.id === selectedLayer.id}
+                        onClick={() => moveLayer(true)}><ArrowUp size={14} />{t("На передний план")}</button>
+                      <button className="btn" disabled={theme.layers[0]?.id === selectedLayer.id}
+                        onClick={() => moveLayer(false)}><ArrowDown size={14} />{t("На задний план")}</button>
+                    </div>
+                  </div>
                 </section>
 
                 <section className="card">

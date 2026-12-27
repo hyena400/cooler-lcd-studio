@@ -1,7 +1,7 @@
 import { useLocale } from "./lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import pkg from '../package.json';
-import { fitLayer } from './lib/layerBounds';
+import { fitLayer, getLayerBounds, placeNewLayer } from './lib/layerBounds';
 import { buildThemeFromPreset } from './lib/themePresets';
 import { Inspector } from './components/Inspector';
 import { LayerSidebar } from './components/LayerSidebar';
@@ -84,7 +84,7 @@ export function App() {
   const [showCreatePreset, setShowCreatePreset] = useState(false);
   const [uiTheme, setUiTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('cooler-lcd.ui-theme');
-    return saved === 'dark' ? 'dark' : 'light';
+    return saved === 'light' ? 'light' : 'dark';
   });
   useEffect(() => {
     document.documentElement.dataset.uiTheme = uiTheme;
@@ -256,7 +256,9 @@ export function App() {
   };
 
   const appendLayer = (layer: Layer) => {
-    const fitted = fitLayer(layer, status.width, status.height);
+    const occupied = draft.layers.filter(item => !item.hidden)
+      .map(item => boxes[item.id] ?? getLayerBounds(fitLayer(item, status.width, status.height)));
+    const fitted = placeNewLayer(layer, occupied, status.width, status.height);
     setDraft(prev => prev ? { ...prev, layers: [...prev.layers, fitted] } : prev);
     setSelectedLayerId(layer.id);
   };
@@ -410,6 +412,7 @@ export function App() {
       case 'music': {
         const existing = draft.layers.find(item => item.kind === 'music');
         if (existing) {
+          if (existing.hidden) handleUpdateLayer({ ...existing, hidden: false });
           setSelectedLayerId(existing.id);
           return;
         }
@@ -456,6 +459,7 @@ export function App() {
       layer.kind === 'sensor_value' && layer.sensor_id === sensor_id && layer.paired_quota,
     );
     if (existing) {
+      if (existing.hidden) handleUpdateLayer({ ...existing, hidden: false });
       setSelectedLayerId(existing.id);
       return;
     }
@@ -484,8 +488,7 @@ export function App() {
       paired_quota: true,
       concentric_quota: true,
     };
-    patchTheme({ layers: [...draft.layers, fitLayer(layer, status.width, status.height)] });
-    setSelectedLayerId(layer.id);
+    appendLayer(layer);
   };
 
   const handleDeleteLayer = (id: string) => {
@@ -601,7 +604,7 @@ export function App() {
   };
 
   const handleAutoLayout = async () => {
-    if (!draft || aiLayoutBusy || draft.layers.every(layer => layer.locked)) return;
+    if (!draft || aiLayoutBusy || draft.layers.every(layer => layer.locked || layer.hidden)) return;
     setAiLayoutBusy(true);
     showLayoutStatus(t("ИИ анализирует фон и расставляет виджеты…"));
     try {
@@ -704,6 +707,7 @@ export function App() {
           themes={themes}
           activeThemeId={draft.id}
           onSelectLayer={setSelectedLayerId}
+          onToggleVisibility={layer => handleUpdateLayer({ ...layer, hidden: !layer.hidden })}
           onToggleLayerLock={layer => handleUpdateLayer({ ...layer, locked: !layer.locked })}
           onDeleteLayer={handleDeleteLayer}
           onSelectTheme={theme => run(async () => {
@@ -756,6 +760,7 @@ export function App() {
           screenWidth={status.width}
           screenHeight={status.height}
           selectedLayerId={selectedLayerId}
+          layerBox={boxes[selectedLayerId ?? '']}
           selectedLayer={selectedLayer}
           sensors={sensors}
           contrastReports={contrast}

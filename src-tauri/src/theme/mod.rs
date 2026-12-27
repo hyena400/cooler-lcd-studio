@@ -102,6 +102,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         sensor_id: String,
         label: String,
         x: f32,
@@ -157,6 +161,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         content: String,
         x: f32,
         y: f32,
@@ -180,6 +188,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         sensor_id: String,
         #[serde(default)]
         label: String,
@@ -218,6 +230,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         x: f32,
         y: f32,
         width: f32,
@@ -242,6 +258,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         sensor_id: String,
         #[serde(default)]
         label: String,
@@ -270,6 +290,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         sensor_id: String,
         #[serde(default)]
         label: String,
@@ -304,6 +328,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         #[serde(default)]
         style: AudioVisStyle,
         #[serde(default = "default_vis_bars")]
@@ -330,6 +358,10 @@ pub enum Layer {
         locked: bool,
         #[serde(default)]
         rotation: f32,
+        #[serde(default = "default_opacity")]
+        opacity: u8,
+        #[serde(default)]
+        hidden: bool,
         x: f32,
         y: f32,
         radius: f32,
@@ -353,6 +385,10 @@ pub enum Layer {
     },
 }
 
+fn default_opacity() -> u8 {
+    100
+}
+
 impl Layer {
     pub fn rotation(&self) -> f32 {
         match self {
@@ -364,6 +400,32 @@ impl Layer {
             | Self::Sparkline { rotation, .. }
             | Self::AudioVisualizer { rotation, .. }
             | Self::AnalogClock { rotation, .. } => rotation.rem_euclid(360.0),
+        }
+    }
+
+    pub fn opacity(&self) -> u8 {
+        match self {
+            Self::SensorValue { opacity, .. }
+            | Self::Text { opacity, .. }
+            | Self::RingGauge { opacity, .. }
+            | Self::BarGauge { opacity, .. }
+            | Self::Music { opacity, .. }
+            | Self::Sparkline { opacity, .. }
+            | Self::AudioVisualizer { opacity, .. }
+            | Self::AnalogClock { opacity, .. } => (*opacity).min(100),
+        }
+    }
+
+    pub fn hidden(&self) -> bool {
+        match self {
+            Self::SensorValue { hidden, .. }
+            | Self::Text { hidden, .. }
+            | Self::RingGauge { hidden, .. }
+            | Self::BarGauge { hidden, .. }
+            | Self::Music { hidden, .. }
+            | Self::Sparkline { hidden, .. }
+            | Self::AudioVisualizer { hidden, .. }
+            | Self::AnalogClock { hidden, .. } => *hidden,
         }
     }
 
@@ -425,6 +487,13 @@ impl Default for MediaTransform {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundTint {
+    pub color: String,
+    pub opacity: u8,
+    pub gradient: bool,
+}
+
 /// Complete theme definition persisted as JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
@@ -433,6 +502,8 @@ pub struct Theme {
     pub background: BackgroundSource,
     #[serde(default)]
     pub background_transform: MediaTransform,
+    #[serde(default)]
+    pub tint: Option<BackgroundTint>,
     pub brightness: u8,
     pub rotation: u16,
     pub target_fps: u32,
@@ -449,6 +520,7 @@ impl Theme {
                 color: "#12151C".into(),
             },
             background_transform: MediaTransform::default(),
+            tint: None,
             brightness: 100,
             rotation: 0,
             target_fps: 24,
@@ -456,6 +528,8 @@ impl Theme {
                 Layer::RingGauge {
                     id: "ring-cpu".into(),
                     locked: false,
+                    opacity: 100,
+                    hidden: false,
                     rotation: 0.0,
                     sensor_id: "cpu.temp".into(),
                     show_percent: true,
@@ -481,6 +555,8 @@ impl Theme {
                 Layer::RingGauge {
                     id: "ring-gpu".into(),
                     locked: false,
+                    opacity: 100,
+                    hidden: false,
                     rotation: 0.0,
                     sensor_id: "gpu.temp".into(),
                     show_percent: true,
@@ -506,6 +582,8 @@ impl Theme {
                 Layer::BarGauge {
                     id: "bar-ram".into(),
                     locked: false,
+                    opacity: 100,
+                    hidden: false,
                     rotation: 0.0,
                     sensor_id: "ram.load".into(),
                     label: "RAM".into(),
@@ -567,6 +645,9 @@ pub struct AppSettings {
     pub game_theme_id: Option<String>,
     #[serde(default)]
     pub weather_city: String,
+    // Preserve the model preference from older clients without changing server routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_model: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -592,6 +673,7 @@ impl Default for AppSettings {
             game_profile_enabled: false,
             game_theme_id: None,
             weather_city: String::new(),
+            openrouter_model: None,
         }
     }
 }
@@ -723,6 +805,23 @@ fn sanitize_id(id: &str) -> AppResult<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn pause_preserves_legacy_model_preference() {
+        let tmp = tempdir().unwrap();
+        let store = ThemeStore::new(tmp.path().to_path_buf()).unwrap();
+        let mut original = serde_json::to_value(AppSettings::default()).unwrap();
+        assert!(original.get("openrouter_model").is_none());
+        original["openrouter_model"] = "legacy/model".into();
+        fs::write(store.settings_path(), original.to_string()).unwrap();
+        let mut settings = store.load_settings().unwrap();
+        settings.paused = true;
+        store.save_settings(&settings).unwrap();
+        original["paused"] = true.into();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.settings_path()).unwrap()).unwrap();
+        assert_eq!(saved, original);
+    }
 
     #[test]
     fn theme_store_creates_starter_and_persists_roundtrip() {

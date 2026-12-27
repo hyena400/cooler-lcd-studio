@@ -441,7 +441,11 @@ pub fn auto_layout_with_openrouter(
     width: u32,
     height: u32,
 ) -> AppResult<AiLayoutResult> {
-    if theme.layers.iter().all(Layer::locked) {
+    if theme
+        .layers
+        .iter()
+        .all(|layer| layer.locked() || layer.hidden())
+    {
         return Ok(AiLayoutResult {
             layers: theme.layers.clone(),
             model: String::new(),
@@ -472,7 +476,7 @@ fn compose_designer_hud_layout(
     let target_indices: Vec<usize> = updated
         .iter()
         .enumerate()
-        .filter(|(_, l)| !l.locked())
+        .filter(|(_, l)| !l.locked() && !l.hidden())
         .map(|(i, _)| i)
         .collect();
 

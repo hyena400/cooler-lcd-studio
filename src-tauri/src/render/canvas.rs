@@ -121,6 +121,22 @@ fn draw_background_pixmap(
         };
         pixmap.draw_pixmap(0, 0, bg_pixmap.as_ref(), &paint, xform, None);
     }
+    if let Some(tint) = &theme.tint {
+        let [r, g, b, _] = parse_hex_color(&tint.color);
+        let alpha = u16::from(tint.opacity.min(100)) * 255 / 100;
+        let color = format!("#{r:02X}{g:02X}{b:02X}{alpha:02X}");
+        let paint = paint_gradient_or_hex(
+            &color,
+            tint.gradient.then_some("#00000000"),
+            0.0,
+            target_height as f32,
+            0.0,
+            0.0,
+        );
+        if let Some(rect) = Rect::from_xywh(0., 0., target_width as f32, target_height as f32) {
+            pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+    }
 }
 
 fn finalize_pixmap(pixmap: &Pixmap, brightness: u8) -> RgbaImage {
@@ -1116,6 +1132,9 @@ fn resolve_thermo_color<'a>(
 }
 
 fn layer_is_visible(layer: &Layer, sensors: &SensorSnapshot) -> bool {
+    if layer.hidden() {
+        return false;
+    }
     match layer {
         Layer::SensorValue { sensor_id, .. }
         | Layer::RingGauge { sensor_id, .. }
@@ -1379,7 +1398,7 @@ fn draw_positioned_layer(
 ) {
     let display_height = pixmap.height() as f32;
     let rotation = layer.rotation();
-    if rotation == 0.0 {
+    if rotation == 0.0 && layer.opacity() == 100 {
         draw_layer_content(pixmap, layer, sensors, display_height, draw_backdrop);
         return;
     }
@@ -1411,6 +1430,7 @@ fn draw_positioned_layer(
         widget.as_ref(),
         &PixmapPaint {
             quality: FilterQuality::Bilinear,
+            opacity: f32::from(layer.opacity()) / 100.0,
             ..PixmapPaint::default()
         },
         transform,
@@ -3425,6 +3445,58 @@ fn draw_arc_gradient(
 mod tests {
     use super::*;
     use crate::render::fonts::draw_text_centered_faded;
+
+    #[cfg(windows)]
+    #[test]
+    fn widget_visibility_and_alpha_survive_theme_serialization() {
+        let mut theme = Theme::default_starter();
+        theme.layers.truncate(1);
+        let mut value = serde_json::to_value(&theme).unwrap();
+        let obj = value["layers"][0].as_object_mut().unwrap();
+        obj.remove("hidden");
+        obj.remove("opacity");
+        value.as_object_mut().unwrap().remove("tint");
+        let mut old: Theme = serde_json::from_value(value).unwrap();
+        let render = |theme: &Theme| {
+            let frame = render_overlay(
+                480,
+                480,
+                theme,
+                &SensorSnapshot::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            frame.pixels().iter().map(|p| p.alpha()).max().unwrap()
+        };
+        assert_eq!(old.layers[0].opacity(), 100);
+        let full = render(&old);
+        assert!(full > 0);
+        let Layer::RingGauge { opacity, .. } = &mut old.layers[0] else {
+            panic!()
+        };
+        *opacity = 50;
+        assert!(render(&old).abs_diff(full / 2) <= 1);
+        let Layer::RingGauge { hidden, .. } = &mut old.layers[0] else {
+            panic!()
+        };
+        *hidden = true;
+        assert_eq!(render(&old), 0);
+    }
+
+    #[test]
+    fn background_tint_fades_toward_top() {
+        let mut theme = Theme::default_starter();
+        theme.layers.clear();
+        theme.tint = Some(crate::theme::BackgroundTint {
+            color: "#000000".into(),
+            opacity: 100,
+            gradient: true,
+        });
+        let bg = RgbaImage::from_pixel(32, 32, image::Rgba([255; 4]));
+        let result = compose_frame(&bg, 32, 32, &theme, &SensorSnapshot::default()).unwrap();
+        assert!(result.get_pixel(10, 0)[0] > 240);
+        assert!(result.get_pixel(10, 31)[0] < 15);
+    }
 
     #[cfg(windows)]
     #[test]

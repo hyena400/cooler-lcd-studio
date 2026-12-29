@@ -514,6 +514,8 @@ pub fn spawn_engine(
                     || theme.layers.iter().any(|layer| {
                         matches!(layer, Layer::SensorValue { sensor_id, .. } if sensor_id == CLOCK_SENSOR_ID || sensor_id == "weather.temp")
                             || matches!(layer, Layer::AnalogClock { .. })
+                            || matches!(layer, Layer::RingGauge { instrument: Some(i), hidden: false, sensor_id, .. }
+                                if i.shape == crate::theme::InstrumentShape::Wave && i.detail > 0 && sensors.get(sensor_id).is_some())
                             || match layer {
                                 Layer::SensorValue { sensor_id, .. }
                                 | Layer::RingGauge { sensor_id, .. }

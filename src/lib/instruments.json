@@ -1,0 +1,17 @@
+[
+  {"shape": "speedometer", "name": "Спидометр", "width": 126, "height": 95, "detail": 16, "label": "Деления", "stroke": 6, "text_size": 28},
+  {"shape": "dual", "name": "Двойное кольцо", "width": 114, "height": 114, "detail": 4, "label": "Зазор между кольцами", "stroke": 8, "text_size": 28},
+  {"shape": "ticks", "name": "Деления", "width": 108, "height": 108, "detail": 32, "label": "Деления", "stroke": 4, "text_size": 30},
+  {"shape": "column", "name": "Столбик", "width": 114, "height": 108, "detail": 8, "label": "Деления", "stroke": 3, "text_size": 26},
+  {"shape": "thermometer", "name": "Термометр", "width": 114, "height": 108, "detail": 10, "label": "Деления", "stroke": 3, "text_size": 24},
+  {"shape": "equalizer", "name": "Эквалайзер", "width": 148, "height": 90, "detail": 12, "label": "Столбцы", "stroke": 8, "text_size": 28},
+  {"shape": "honeycomb", "name": "Соты", "width": 148, "height": 96, "detail": 7, "label": "Столбцы", "stroke": 3, "text_size": 30},
+  {"shape": "matrix", "name": "Матрица", "width": 148, "height": 96, "detail": 10, "label": "Столбцы", "stroke": 3, "text_size": 30},
+  {"shape": "wave", "name": "Волна", "width": 108, "height": 108, "detail": 6, "label": "Высота волны", "stroke": 2, "text_size": 30},
+  {"shape": "split", "name": "От центра", "width": 150, "height": 62, "detail": 7, "label": "Метка центра", "stroke": 10, "text_size": 28},
+  {"shape": "led", "name": "LED-цифры", "width": 132, "height": 62, "detail": 2, "label": "Интервал цифр", "stroke": 6, "text_size": 52},
+  {"shape": "perimeter", "name": "Периметр", "width": 180, "height": 122, "detail": 12, "label": "Скругление", "stroke": 6, "text_size": 36},
+  {"shape": "corner", "name": "Угол", "width": 145, "height": 98, "detail": 12, "label": "Скругление", "stroke": 6, "text_size": 32},
+  {"shape": "chip", "name": "Иконка", "width": 100, "height": 116, "detail": 4, "label": "Контакты на стороне", "stroke": 4, "text_size": 28},
+  {"shape": "card", "name": "Карточка", "width": 160, "height": 96, "detail": 30, "label": "История показаний", "stroke": 2, "text_size": 36}
+]

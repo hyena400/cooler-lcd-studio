@@ -1,3 +1,9 @@
+#[path = "effects.rs"]
+mod effects;
+
+#[path = "instruments.rs"]
+mod instruments;
+
 use std::io::Cursor;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -293,7 +299,14 @@ pub fn measure_layers(
         .iter()
         .filter(|layer| layer_is_visible(layer, sensors))
     {
-        let fitted = fit_layer(layer, sensors, width as f32, height as f32);
+        let mut fitted = fit_layer(layer, sensors, width as f32, height as f32);
+        // Skip shading when measuring the alpha mask.
+        match &mut fitted {
+            Layer::SensorValue { effects, .. } | Layer::RingGauge { effects, .. }
+            | Layer::Music { effects, .. } | Layer::Text { effects, .. }
+            | Layer::AnalogClock { effects, .. } | Layer::AudioVisualizer { effects, .. }
+            | Layer::BarGauge { effects, .. } | Layer::Sparkline { effects, .. } => *effects = Default::default(),
+        }
         mask.data_mut().fill(0);
         draw_layer(&mut mask, &fitted, sensors);
         let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
@@ -692,6 +705,10 @@ fn draw_music(
 
 fn layer_footprint(layer: &Layer, sensors: &SensorSnapshot, height: f32) -> (f32, f32, f32, f32) {
     match layer {
+        Layer::RingGauge { instrument: Some(i), .. } => {
+            let (w,h) = instruments::size(i);
+            (-w/2., -h/2., w,h)
+        }
         Layer::RingGauge {
             radius,
             thickness,
@@ -968,6 +985,13 @@ pub(crate) fn fit_layer(layer: &Layer, sensors: &SensorSnapshot, width: f32, hei
                 *font_size = (*font_size * scale).max(8.0);
             }
             Layer::Text { font_size, .. } => *font_size = (*font_size * scale).max(8.0),
+            Layer::RingGauge { instrument: Some(i), .. } => {
+                let (w,h) = instruments::size(i);
+                i.width = w * scale;
+                i.height = h * scale;
+                i.stroke *= scale;
+                i.text_size *= scale;
+            }
             Layer::RingGauge {
                 radius, thickness, ..
             } => {
@@ -1398,7 +1422,8 @@ fn draw_positioned_layer(
 ) {
     let display_height = pixmap.height() as f32;
     let rotation = layer.rotation();
-    if rotation == 0.0 && layer.opacity() == 100 {
+    let fx = layer.effects();
+    if rotation == 0.0 && layer.opacity() == 100 && fx.is_flat() {
         draw_layer_content(pixmap, layer, sensors, display_height, draw_backdrop);
         return;
     }
@@ -1419,6 +1444,9 @@ fn draw_positioned_layer(
     };
     draw_backdrop(pixmap);
     draw_layer_content(&mut widget, &local, sensors, display_height, |_| {});
+    if !fx.is_flat() {
+        effects::apply(&mut widget, &local, fx);
+    }
     let transform = Transform::from_translate(origin_x, origin_y).post_rotate_at(
         rotation,
         origin_x + margin + width * 0.5,
@@ -1498,6 +1526,10 @@ fn draw_layer_content(
             };
 
             draw_backdrop(pixmap);
+            if let Layer::RingGauge { instrument: Some(i), .. } = layer {
+                instruments::draw(pixmap, layer, i, sensors, pct, arc_color, arc_end);
+                return;
+            }
 
             match style {
                 GaugeStyle::Segmented => {

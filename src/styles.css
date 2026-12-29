@@ -1317,3 +1317,46 @@ input[type='range']:disabled {
   .stage { padding: 10px; gap: 10px; }
   .insert-tools h2 { display: none; }
 }
+
+.surface-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.surface-options .btn { flex-direction: column; padding: 4px 4px 7px; }
+.surface-sample {
+  display: grid;
+  align-items: center;
+  width: 100%;
+  height: 34px;
+  padding-inline: 14%;
+  background: #070e17;
+  border-radius: 5px;
+}
+.surface-sample span { display: block; height: 12px; border-radius: 8px; }
+.surface-sample span span {
+  background: linear-gradient(180deg, #fff4, #fffb 23%, transparent 48%, #0008);
+  box-shadow: inset 0 1px 1px #fff5, inset 0 -1px 1px #0006;
+}
+
+.instrument-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 5px;
+}
+.instrument-grid .btn {
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 3px 2px 5px;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.instrument-grid .caption { flex: 1; display: grid; align-items: center; }
+.instrument-grid .sample {
+  display: block;
+  width: 100%;
+  background: #070e17;
+  border-radius: 5px;
+  padding: 4px;
+}
+.instrument-grid svg { display: block; width: 100%; height: 43px; }
+.instrument-grid .btn[aria-pressed=true] { border-color: var(--accent); }

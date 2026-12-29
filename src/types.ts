@@ -3,6 +3,33 @@ export type BackgroundSource =
   | { kind: 'media'; path: string }
   | { kind: 'trcc_zt'; path: string };
 
+export type InstrumentShape = 'speedometer' | 'dual' | 'ticks' | 'column' | 'thermometer' | 'equalizer' | 'honeycomb' | 'matrix' | 'wave' | 'split' | 'led' | 'perimeter' | 'corner' | 'chip' | 'card';
+export interface Instrument {
+  shape: InstrumentShape;
+  width: number;
+  height: number;
+  detail: number;
+  stroke: number;
+  text_size: number;
+  text_color: string;
+  second_id: string;
+  second_color: string;
+  second_max: number;
+  corner: number;
+  show_label: boolean;
+}
+
+export interface InstrumentPreset {
+  x: number;
+  y: number;
+  instrument?: Instrument | null;
+  color: string;
+  color_end?: string | null;
+  track_color: string;
+  show_percent: boolean;
+  thermo_color: boolean;
+}
+
 export type GaugeStyle = 'horseshoe' | 'circle' | 'semi' | 'segmented' | 'minimal_ring';
 export type AudioVisStyle = 'bars' | 'mirror' | 'ring';
 export type SensorShape = 'value' | 'bar' | 'sparkline' | GaugeStyle;
@@ -50,12 +77,14 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
       quota_arc_gap?: number;
       quota_radius?: number | null;
       thermo_color?: boolean;
+      effects?: SensorEffects;
       backdrop: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
     }
   | {
       kind: 'text';
+      effects?: SensorEffects;
       id: string;
       content: string;
       x: number;
@@ -75,6 +104,8 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
       sensor_id: string;
       label?: string;
       style?: GaugeStyle;
+      instrument?: Instrument;
+      instrument_bank?: Record<string,InstrumentPreset>;
       font_family?: string;
       font_weight?: number | null;
       font_size?: number | null;
@@ -89,12 +120,14 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
       color_end?: string | null;
       track_color: string;
       thermo_color?: boolean;
+      effects?: SensorEffects;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
     }
   | {
       kind: 'music';
+      effects?: SensorEffects;
       id: string;
       x: number;
       y: number;
@@ -123,6 +156,7 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
       color_end?: string | null;
       track_color: string;
       thermo_color?: boolean;
+      effects?: SensorEffects;
       backdrop?: boolean;
       backdrop_color?: string | null;
       backdrop_opacity?: number | null;
@@ -141,6 +175,7 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
       fill_opacity?: number;
       show_value?: boolean;
       thermo_color?: boolean;
+      effects?: SensorEffects;
       font_family?: string;
       font_weight?: number;
       font_size: number;
@@ -150,6 +185,7 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
     }
   | {
       kind: 'audio_visualizer';
+      effects?: SensorEffects;
       id: string;
       style?: AudioVisStyle;
       bars?: number;
@@ -166,6 +202,7 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
     }
   | {
       kind: 'analog_clock';
+      effects?: SensorEffects;
       id: string;
       x: number;
       y: number;
@@ -183,6 +220,8 @@ export type Layer = { hidden?: boolean; opacity?: number; locked?: boolean; rota
 
 export const BACKGROUND_LAYER_ID = '__background__';
 export const CLOCK_SENSOR_ID = 'system.time';
+
+export interface SensorEffects { depth: number }
 
 export type SensorLayer = Extract<Layer, { sensor_id: string }>;
 
@@ -268,6 +307,7 @@ export interface SensorReading {
 }
 
 export interface SensorSnapshot {
+  history?: Record<string, number[]>;
   readings: SensorReading[];
   music?: { title: string; artist: string; source: string; position: number; duration?: number | null } | null;
   quota_from_file?: boolean;

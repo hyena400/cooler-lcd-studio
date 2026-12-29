@@ -34,16 +34,30 @@ export function sensorScaleMax(unit: string) {
   }
 }
 
+type Ring = Extract<SensorLayer, {kind: 'ring_gauge'}>;
+
+export function saveInstrument(layer: Ring) {
+  const {instrument, color, color_end, track_color, show_percent, thermo_color} = layer;
+  return { ...layer.instrument_bank, [instrument?.shape ?? 'original']: {
+    x: layer.x, y: layer.y, instrument, color, color_end, track_color, show_percent: show_percent !== false, thermo_color: !!thermo_color,
+  }};
+}
+
 export function reshapeSensorWidget(layer: SensorLayer, shape: SensorShape, unit: string): SensorLayer {
+  if (layer.kind === 'ring_gauge' && layer.instrument) {
+    const instrument_bank = saveInstrument(layer);
+    const position = layer.locked ? { x:layer.x, y:layer.y } : {};
+    layer = {...layer, ...instrument_bank.original, ...position, instrument: undefined, instrument_bank};
+  }
   if (shape === 'value' && layer.kind === 'sensor_value') return layer;
   if (shape === 'bar' && layer.kind === 'bar_gauge') return layer;
   if (shape === 'sparkline' && layer.kind === 'sparkline') return layer;
   if (shape !== 'value' && shape !== 'bar' && shape !== 'sparkline' && layer.kind === 'ring_gauge') {
-    return { ...layer, style: shape };
+    return { ...layer, style: shape, instrument: undefined };
   }
 
-  const { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
-  const common = { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, backdrop, backdrop_color, backdrop_opacity, thermo_color };
+  const { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, effects, backdrop, backdrop_color, backdrop_opacity, thermo_color } = layer;
+  const common = { id, sensor_id, color, color_end, locked, hidden, opacity, rotation, effects, backdrop, backdrop_color, backdrop_opacity, thermo_color };
   const x = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.x + layer.width / 2 : layer.x;
   const y = layer.kind === 'bar_gauge' || layer.kind === 'sparkline' ? layer.y + layer.height / 2 : layer.y;
   const min_value = layer.kind === 'sensor_value' || layer.kind === 'sparkline' ? 0 : layer.min_value;
@@ -175,6 +189,10 @@ export function clampBoundsToScreen(bounds: Bounds, screenWidth: number, screenH
 export function getLayerContentBounds(layer: Layer): Bounds {
   switch (layer.kind) {
     case 'ring_gauge': {
+      if (layer.instrument) {
+        const { width, height } = layer.instrument;
+        return { left: layer.x - width / 2, top: layer.y - height / 2, width, height };
+      }
       const edge = layer.radius + layer.thickness * 0.5;
       const arcBottom = layer.style === 'horseshoe' ? layer.radius * Math.sin(145 * Math.PI / 180)
         : layer.style === 'semi' ? 0 : layer.radius;
@@ -268,7 +286,11 @@ export function fitLayer<T extends Layer>(layer: T, width: number, height: numbe
     if (scale >= 1) break;
     switch (fitted.kind) {
       case 'ring_gauge':
-        fitted = { ...fitted, radius: fitted.radius * scale, thickness: fitted.thickness * scale };
+        if (fitted.instrument) {
+          const i = fitted.instrument;
+          fitted = { ...fitted, instrument: { ...i, width: i.width * scale, height: i.height * scale,
+            stroke: i.stroke * scale, text_size: i.text_size * scale } };
+        } else fitted = { ...fitted, radius: fitted.radius * scale, thickness: fitted.thickness * scale };
         break;
       case 'music':
         fitted = { ...fitted, width: Math.max(72, fitted.width * scale), font_size: Math.max(8, fitted.font_size * scale) };

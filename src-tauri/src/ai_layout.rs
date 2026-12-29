@@ -281,6 +281,15 @@ fn apply_dial_placement(
     let cx = cx.round();
     let cy = cy.round();
     match layer {
+        Layer::RingGauge { x, y, instrument: Some(i), .. } => {
+            *x = cx;
+            *y = cy;
+            let scale = target_r * 2.0 / i.width.max(i.height).max(1.0);
+            i.width *= scale;
+            i.height *= scale;
+            i.stroke *= scale;
+            i.text_size *= scale;
+        }
         Layer::RingGauge {
             x,
             y,

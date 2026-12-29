@@ -1,7 +1,8 @@
+import { InstrumentGraphic } from './InstrumentGraphic';
 import { useLocale } from "../lib/i18n";
 import { isTauriRuntime } from "../lib/ipc";
 import { overlapArea, clampBoundsToScreen, getLayerBounds, getLayerContentBounds, getUnrotatedLayerBounds, layerRotateTransform, fitLayer, ringFontSize, weeklyHorseshoe } from '../lib/layerBounds';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
   Scan,
@@ -172,6 +173,7 @@ export function ScreenStage({
   onRetrySave,
 }: ScreenStageProps) {
   const { t } = useLocale();
+  const surfaceId = useId();
   const [cleanPreview, setCleanPreview] = useState(false);
   const visible = savedTheme.layers.filter(layer => !layer.hidden);
   const theme = {
@@ -403,6 +405,14 @@ export function ScreenStage({
         break;
       }
       case 'ring_gauge': {
+        if (orig.instrument) {
+          const i = orig.instrument;
+          const scale = Math.min(status.width/i.width, status.height/i.height,
+            Math.max(32/i.width, 24/i.height, 1 + delta / Math.max(i.width,i.height)));
+          onUpdateLayer({ ...orig, instrument: { ...i, width:i.width*scale, height:i.height*scale,
+            stroke:i.stroke*scale, text_size:i.text_size*scale } });
+          break;
+        }
         const nextRadius = Math.round(Math.max(20, Math.min(240, orig.radius + delta * 0.65)));
         onUpdateLayer({ ...orig, radius: nextRadius });
         break;
@@ -497,6 +507,18 @@ export function ScreenStage({
         1,
         Math.max(0, (r - layer.min_value) / Math.max(1, layer.max_value - layer.min_value)),
       );
+      if (layer.instrument) {
+        const i = layer.instrument;
+        const second = sensors.readings.find(s=>s.id===i.second_id);
+        return <g transform={'translate('+layer.x+' '+layer.y+')'}>
+          <InstrumentGraphic instrument={i} progress={reading ? pct : 0} color={progressColor} track={layer.track_color}
+            value={layer.show_percent===false && i.shape!=='led' ? '' : valueText}
+            second={second ? Math.round(second.value)+second.unit : '—'}
+            secondary={Math.min(1,Math.max(0,(second?.value??0)/Math.max(1,i.second_max)))}
+            samples={sensors.history?.[layer.sensor_id]?.map(v=>Math.max(0,Math.min(1,(v-layer.min_value)/Math.max(1,layer.max_value-layer.min_value))))}
+            label={caption || (i.shape==='card'?layer.sensor_id:'')} />
+        </g>;
+      }
       const sweep = layer.style === 'horseshoe' ? 100 * 250 / 360 : layer.style === 'semi' ? 50 : 100;
       const start = layer.style === 'horseshoe' ? 145 : layer.style === 'semi' ? 180 : -90;
       const transform = `rotate(${start} ${layer.x} ${layer.y})`;
@@ -569,6 +591,8 @@ export function ScreenStage({
             rx={layer.height / 2}
             fill={layer.color}
           />
+          {!!layer.effects?.depth && <rect x={layer.x} y={layer.y} width={layer.width} height={layer.height}
+            rx={layer.height / 2} opacity={layer.effects.depth / 100} fill={'url(#' + surfaceId + ')'} />}
         </g>
       );
     }
@@ -827,6 +851,14 @@ export function ScreenStage({
                   theme.background.kind === 'solid' ? theme.background.color : '#12151C',
               }}
             >
+              <defs>
+                <linearGradient id={surfaceId} x1="0" x2="0" y1="0" y2="1">
+                  <stop stopColor="white" stopOpacity=".22" />
+                  <stop offset=".23" stopColor="white" stopOpacity=".68" />
+                  <stop offset=".48" stopColor="white" stopOpacity="0" />
+                  <stop offset="1" stopColor="black" stopOpacity=".65" />
+                </linearGradient>
+              </defs>
               {theme.tint && <>
                 <defs><linearGradient id="tint" x1="0" x2="0" y1="0" y2="1">
                   <stop stopColor={theme.tint.color} stopOpacity="0" />
@@ -835,12 +867,28 @@ export function ScreenStage({
                 <rect width="100%" height="100%" fill={theme.tint.gradient ? 'url(#tint)' : theme.tint.color}
                   opacity={theme.tint.opacity / 100} />
               </>}
-              {theme.layers.map((layer) => !isInactive(layer) && (
-                <g key={layer.id}>
+              {theme.layers.map((layer, index) => {
+                if (isInactive(layer)) return null;
+                const fx = layer.effects;
+                const filterId = surfaceId + '-' + index;
+                const raised = layer.kind !== 'bar_gauge' && !!fx?.depth;
+                return <g key={layer.id}>
                   {widgetBackdrops?.get(layer.id)}
-                  <g opacity={(layer.opacity ?? 100) / 100} transform={layerRotateTransform(layer)}>{renderDemoLayer(layer)}</g>
-                </g>
-              ))}
+                  {raised && <defs>
+                    <filter id={filterId} x="-35%" y="-70%" width="170%" height="240%" colorInterpolationFilters="sRGB">
+                        <feGaussianBlur in="SourceAlpha" stdDeviation="1.3" result="edge" />
+                        <feSpecularLighting in="edge" surfaceScale="4" specularConstant={fx.depth/100}
+                          specularExponent="12" lightingColor="white" result="light">
+                          <feDistantLight azimuth="235" elevation="45" />
+                        </feSpecularLighting>
+                        <feComposite in="light" in2="SourceAlpha" operator="in" result="highlight" />
+                        <feComposite in="highlight" in2="SourceGraphic" operator="over" result="raised" />
+                    </filter>
+                  </defs>}
+                  <g opacity={(layer.opacity ?? 100) / 100} transform={layerRotateTransform(layer)}
+                    filter={raised ? 'url(#' + filterId + ')' : undefined}>{renderDemoLayer(layer)}</g>
+                </g>;
+              })}
             </svg>
           )}
 
@@ -914,6 +962,8 @@ export function ScreenStage({
               const inactive = isInactive(layer);
               if (!inactive && hiddenQuotaIds.includes(layer.id) && !isSelected) return null;
               const b = boundsOf(layer);
+              const frame = layer.kind === 'ring_gauge' && layer.instrument?.shape === 'perimeter'
+                && !inactive && !isSelected;
               // A shared quota slot needs one placeholder, even before any app starts.
               if (inactive && !isSelected && quotaLayers.includes(layer) && quotaLayers.some(other => {
                 if (other === layer) return false;
@@ -940,7 +990,8 @@ export function ScreenStage({
                     rx={inactive ? Math.min(5 * unit, b.height / 4) : 0}
                     fill={inactive ? (isSelected ? '#2467a63d' : '#15263b2e') : 'transparent'}
                     stroke={isSelected ? '#75baff' : inactive ? '#d0e3ffcc' : 'transparent'}
-                    strokeWidth={isSelected ? 2 : inactive ? 1.25 : 0}
+                    pointerEvents={frame ? 'stroke' : undefined}
+                    strokeWidth={frame ? 16 : isSelected ? 2 : inactive ? 1.25 : 0}
                     vectorEffect="non-scaling-stroke"
                     strokeDasharray={isSelected || inactive ? '5 3' : undefined}
                     style={{ cursor: layer.locked ? 'pointer' : 'move' }}

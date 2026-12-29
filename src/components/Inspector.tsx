@@ -1,3 +1,4 @@
+import { InstrumentFields, InstrumentPicker } from './InstrumentPicker';
 import { useEffect, useState } from 'react';
 import { useLocale } from "../lib/i18n";
 import { getLayerBounds, reshapeSensorWidget, ringFontSize, sensorScaleMax } from '../lib/layerBounds';
@@ -21,31 +22,25 @@ import {
 import {
   BACKGROUND_LAYER_ID,
   CLOCK_SENSOR_ID,
-  SENSOR_SHAPES,
   type ContrastReport,
   type GifResult,
   type Layer,
   type LayerBox,
   type MediaTransform,
   type SensorSnapshot,
-  type SensorShape,
   type QuotaShape,
   type Theme,
 } from '../types';
 
-function ShapePreview({ shape }: { shape: SensorShape | QuotaShape }) {
-  const ring = shape === 'minimal_ring' || shape === 'segmented' || shape === 'circle' || shape === 'ring';
+function ShapePreview({ shape }: { shape: QuotaShape }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 42 24" width="42" height="24" fill="none"
       stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-      {ring && <circle cx="21" cy="12" r="9" strokeWidth={shape === 'minimal_ring' ? 1 : 3}
-        strokeDasharray={shape === 'segmented' ? '2 5.07' : undefined} />}
+      {shape === 'ring' && <circle cx="21" cy="12" r="9" strokeWidth="3" />}
       {shape === 'horseshoe' && <path d="M13 19a10 10 0 1 1 16 0" />}
-      {shape === 'semi' && <path d="M8 18a13 13 0 0 1 26 0" />}
       {shape === 'bar' && <><path d="M5 12h32" strokeWidth="5" opacity=".3" /><path d="M5 12h21" strokeWidth="5" /></>}
-      {shape === 'sparkline' && <path d="M4 17l8-8 7 6 8-11 5 7 6-4" />}
       {shape === 'card' && <path d="M5 4h32v16H5z M10 9h8 M10 15h18" />}
-      {(shape === 'value' || shape === 'text') &&
+      {shape === 'text' &&
         <text x="21" y="17" textAnchor="middle" fill="currentColor" stroke="none" fontWeight="600" fontSize="16">72</text>}
     </svg>
   );
@@ -125,6 +120,39 @@ function Toggle({
       <span className="switch-track" />
     </label>
   );
+}
+
+function SurfaceControls({ layer, onChange }: { layer: Layer; onChange: (layer: Layer) => void }) {
+  const { t } = useLocale();
+  const depth = layer.effects?.depth ?? 0;
+  const [lastDepth, setDepth] = useState(depth || 35);
+
+  function update(value: number) {
+    if (value) setDepth(value);
+    onChange({ ...layer, effects: value ? { depth: value } : undefined });
+  }
+
+  return <section className="card surface-controls">
+    <h3 className="card-title">{t("Поверхность")}</h3>
+    <div className="surface-options">
+      {[false, true].map(raised => <button key={String(raised)} type="button" className="btn"
+        aria-pressed={raised === (depth > 0)} onClick={() => update(raised ? lastDepth : 0)}>
+        <span className="surface-sample" aria-hidden="true">
+          <span style={{ backgroundColor: layer.color }}>
+            {raised && <span style={{ opacity: (depth || lastDepth) / 100 }} />}
+          </span>
+        </span>
+        {t(raised ? "Объёмный" : "Плоский")}
+      </button>)}
+    </div>
+    {depth > 0 && <label className="field">
+      <span className="field-label">
+        {t("Глубина")}<span className="field-value tabular">{depth}%</span>
+      </span>
+      <input type="range" min={1} max={100} value={depth}
+        onChange={event => update(Number(event.target.value))} />
+    </label>}
+  </section>;
 }
 
 export function Inspector({
@@ -232,19 +260,13 @@ export function Inspector({
     quotaLayer?.quota_shape === 'horseshoe' && /(?:^|_)short$/.test(quotaMetric);
   const pairedHorseshoes = canPairHorseshoes && quotaLayer?.paired_quota === true;
 
+  const instrument = selectedLayer?.kind === 'ring_gauge' ? selectedLayer.instrument : undefined;
   const ringTextVisible =
     selectedLayer?.kind === 'ring_gauge' && selectedLayer.show_percent !== false;
 
   const contrast = selectedLayer
     ? contrastReports.find((c) => c.layer_id === selectedLayer.id)
     : undefined;
-
-  const currentSensorShape = (layer: Layer): SensorShape => {
-    if (layer.kind === 'bar_gauge') return 'bar';
-    if (layer.kind === 'sparkline') return 'sparkline';
-    if (layer.kind === 'ring_gauge') return layer.style ?? 'horseshoe';
-    return 'value';
-  };
 
   const handleGifSearch = async () => {
     const q = gifQuery.trim();
@@ -334,6 +356,7 @@ export function Inspector({
   );
   const batterySensors = sensors.readings.filter((r) => r.id.startsWith('battery.'));
 
+  const instrumentReadings = [...nonAiSensors, ...batterySensors];
   const handleScanBatteries = async () => {
     if (scanningBatteries) return;
     setScanningBatteries(true);
@@ -991,7 +1014,7 @@ export function Inspector({
                       </div>
                     </div>
 
-                    {selectedLayer.kind === 'ring_gauge' && (
+                    {selectedLayer.kind === 'ring_gauge' && instrument?.shape !== 'led' && (
                       <div className="toggle-row">
                         <span>{t("Показывать проценты внутри")}</span>
                         <Toggle
@@ -1178,7 +1201,7 @@ export function Inspector({
                       </select>
                     </div>
 
-                    {(selectedLayer.kind !== 'ring_gauge' || selectedLayer.show_percent !== false) && (
+                    {(selectedLayer.kind !== 'ring_gauge' || instrument || selectedLayer.show_percent !== false) && (
                       <div className="field">
                         <div className="field-label">
                           <span>{t("Подпись")}</span>
@@ -1242,7 +1265,7 @@ export function Inspector({
                       </div>
                     )}
 
-                    {selectedLayer.kind === 'ring_gauge' && (
+                    {selectedLayer.kind === 'ring_gauge' && instrument?.shape !== 'led' && (
                       <div className="toggle-row">
                         <span>{t("Показывать цифры внутри")}</span>
                         <Toggle
@@ -1467,35 +1490,14 @@ export function Inspector({
                       onChange={event => onUpdateLayer({ ...selectedLayer, opacity: Number(event.target.value) })} />
                   </label>
                 </section>
-                {/* Sensor Style Switcher: Цифры / Круг / Подкова / Полукруг / Полоска / График */}
+                <SurfaceControls key={selectedLayer.id} layer={selectedLayer} onChange={onUpdateLayer} />
                 {(isRegularSensor || isBatteryWidget) && 'sensor_id' in selectedLayer && (
                   <section className="card">
                     <div className="card-header">
-                      <h3 className="card-title">{t("Как выглядит датчик")}</h3>
+                      <h3 className="card-title">{t("Стиль виджета")}</h3>
                     </div>
-                    <div className="shape-grid">
-                      {SENSOR_SHAPES.map(([shape, label]) => (
-                        <button
-                          key={shape}
-                          type="button"
-                          className={`btn ${currentSensorShape(selectedLayer) === shape ? 'active' : ''}`}
-                          onClick={() => {
-                            const reading = sensors.readings.find(
-                              (r) => r.id === selectedLayer.sensor_id,
-                            );
-                            onUpdateLayer(
-                              reshapeSensorWidget(
-                                selectedLayer,
-                                shape,
-                                reading?.unit ?? '',
-                              ),
-                            );
-                          }}
-                        >
-                          <ShapePreview shape={shape} />{t(label)}
-                        </button>
-                      ))}
-                    </div>
+                    <InstrumentPicker layer={selectedLayer} readings={instrumentReadings} onChange={onUpdateLayer}
+                      width={screenWidth} height={screenHeight} />
                   </section>
                 )}
 
@@ -1534,7 +1536,11 @@ export function Inspector({
                     <h3 className="card-title">{t("Размеры")}</h3>
                   </div>
 
-                  {selectedLayer.kind === 'ring_gauge' && (
+                  {selectedLayer.kind === 'ring_gauge' && instrument && (
+                    <InstrumentFields layer={selectedLayer} readings={instrumentReadings} onChange={onUpdateLayer}
+                      width={screenWidth} height={screenHeight} />
+                  )}
+                  {selectedLayer.kind === 'ring_gauge' && !instrument && (
                     <>
                       <div className="field">
                         <div className="field-label">
@@ -1783,7 +1789,7 @@ export function Inspector({
                     onUpdateLayer({ ...selectedLayer, color: hex } as Layer),
                   )}
 
-                  {selectedLayer.kind !== 'audio_visualizer' && !quotaDial && (
+                  {selectedLayer.kind !== 'audio_visualizer' && !quotaDial && (!instrument || ['speedometer','dual','ticks','equalizer','honeycomb','split','led','perimeter','corner','card'].includes(instrument.shape)) && (
                     <>
                       <div className="toggle-row">
                         <span>{t("Градиент (перелив из 2 цветов)")}</span>
@@ -1893,7 +1899,7 @@ export function Inspector({
                   selectedLayer.kind === 'text' ||
                   selectedLayer.kind === 'music' ||
                   selectedLayer.kind === 'sparkline' ||
-                  ringTextVisible) && (
+                  (ringTextVisible && instrument?.shape !== 'led')) && (
                   <section className="card">
                     <div className="card-header">
                       <h3 className="card-title">{t("Шрифт")}</h3>

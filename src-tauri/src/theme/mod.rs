@@ -32,6 +32,60 @@ fn default_font_weight() -> u16 {
     700
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstrumentShape {
+    Speedometer,
+    Dual,
+    Ticks,
+    Column,
+    Thermometer,
+    Equalizer,
+    Honeycomb,
+    Matrix,
+    Wave,
+    Split,
+    Led,
+    Perimeter,
+    Corner,
+    Chip,
+    Card,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Instrument {
+    pub shape: InstrumentShape,
+    pub width: f32,
+    pub height: f32,
+    pub detail: u8,
+    pub stroke: f32,
+    pub text_size: f32,
+    pub text_color: String,
+    #[serde(default)]
+    pub second_id: String,
+    #[serde(default)]
+    pub second_color: String,
+    #[serde(default)]
+    pub second_max: f32,
+    #[serde(default)]
+    pub corner: u8,
+    #[serde(default)]
+    pub show_label: bool,
+}
+
+/// Per-layer settings retained when switching between indicator designs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstrumentPreset {
+    pub x: f32,
+    pub y: f32,
+    pub instrument: Option<Instrument>,
+    pub color: String,
+    pub color_end: Option<String>,
+    pub track_color: String,
+    pub show_percent: bool,
+    pub thermo_color: bool,
+}
+
 /// Visual style for ring/arc gauges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +146,18 @@ fn default_fill_opacity() -> u8 {
     28
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SensorEffects {
+    pub depth: u8,
+}
+
+impl SensorEffects {
+    pub fn is_flat(&self) -> bool {
+        self.depth == 0
+    }
+}
+
 /// Visual layer drawn on top of the background.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -149,6 +215,8 @@ pub enum Layer {
         quota_radius: Option<f32>,
         #[serde(default)]
         thermo_color: bool,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         backdrop: bool,
         #[serde(default)]
         backdrop_color: Option<String>,
@@ -157,6 +225,8 @@ pub enum Layer {
     },
     Text {
         id: String,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         locked: bool,
         #[serde(default)]
@@ -197,6 +267,10 @@ pub enum Layer {
         label: String,
         #[serde(default)]
         style: GaugeStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instrument: Option<Box<Instrument>>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        instrument_bank: std::collections::BTreeMap<String, InstrumentPreset>,
         #[serde(default = "default_font_family")]
         font_family: String,
         #[serde(default)]
@@ -217,6 +291,8 @@ pub enum Layer {
         track_color: String,
         #[serde(default)]
         thermo_color: bool,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         backdrop: bool,
         #[serde(default)]
@@ -226,6 +302,8 @@ pub enum Layer {
     },
     Music {
         id: String,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         locked: bool,
         #[serde(default)]
@@ -277,6 +355,8 @@ pub enum Layer {
         track_color: String,
         #[serde(default)]
         thermo_color: bool,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         backdrop: bool,
         #[serde(default)]
@@ -310,6 +390,8 @@ pub enum Layer {
         show_value: bool,
         #[serde(default)]
         thermo_color: bool,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default = "default_font_family")]
         font_family: String,
         #[serde(default = "default_font_weight")]
@@ -324,6 +406,8 @@ pub enum Layer {
     },
     AudioVisualizer {
         id: String,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         locked: bool,
         #[serde(default)]
@@ -354,6 +438,8 @@ pub enum Layer {
     },
     AnalogClock {
         id: String,
+        #[serde(default, skip_serializing_if = "SensorEffects::is_flat")]
+        effects: SensorEffects,
         #[serde(default)]
         locked: bool,
         #[serde(default)]
@@ -400,6 +486,19 @@ impl Layer {
             | Self::Sparkline { rotation, .. }
             | Self::AudioVisualizer { rotation, .. }
             | Self::AnalogClock { rotation, .. } => rotation.rem_euclid(360.0),
+        }
+    }
+
+    pub fn effects(&self) -> SensorEffects {
+        match self {
+            Self::SensorValue { effects, .. }
+            | Self::RingGauge { effects, .. }
+            | Self::BarGauge { effects, .. }
+            | Self::Music { effects, .. }
+            | Self::Text { effects, .. }
+            | Self::AnalogClock { effects, .. }
+            | Self::AudioVisualizer { effects, .. }
+            | Self::Sparkline { effects, .. } => *effects,
         }
     }
 
@@ -535,6 +634,8 @@ impl Theme {
                     show_percent: true,
                     label: "CPU".into(),
                     style: GaugeStyle::Horseshoe,
+                    instrument: None,
+                    instrument_bank: Default::default(),
                     font_family: default_font_family(),
                     font_weight: None,
                     font_size: None,
@@ -548,6 +649,7 @@ impl Theme {
                     color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
+                    effects: SensorEffects::default(),
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -562,6 +664,8 @@ impl Theme {
                     show_percent: true,
                     label: "GPU".into(),
                     style: GaugeStyle::Horseshoe,
+                    instrument: None,
+                    instrument_bank: Default::default(),
                     font_family: default_font_family(),
                     font_weight: None,
                     font_size: None,
@@ -575,6 +679,7 @@ impl Theme {
                     color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
+                    effects: SensorEffects::default(),
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
@@ -597,6 +702,7 @@ impl Theme {
                     color_end: None,
                     track_color: "#FFFFFF24".into(),
                     thermo_color: false,
+                    effects: SensorEffects::default(),
                     backdrop: false,
                     backdrop_color: None,
                     backdrop_opacity: None,
